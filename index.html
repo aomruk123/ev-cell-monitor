@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EV Cell Monitor</title>
+<meta name="description" content="ดูแรงดันเซลล์ อุณหภูมิ และสถานะแบตรถไฟฟ้าผ่าน OBD2 บลูทูธ">
+<meta name="theme-color" content="#f9f9f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0b0b" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="car">
+    <label for="car">รถ</label>
+    <select id="car"></select>
+  </div>
+  <div class="link" id="link" role="status"></div>
+  <button id="connect" class="primary">เชื่อมต่อ</button>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="หน้า">
+  <button role="tab" data-tab="main" aria-selected="true">ภาพรวม</button>
+  <button role="tab" data-tab="cells" aria-selected="false">เซลล์</button>
+  <button role="tab" data-tab="trend" aria-selected="false">กราฟ</button>
+  <button role="tab" data-tab="tools" aria-selected="false">เครื่องมือ</button>
+</nav>
+
+<main>
+  <div id="notice" role="alert" hidden></div>
+
+  <section id="tab-main">
+    <div id="start" class="start"></div>
+    <div id="live" hidden>
+      <div class="hero">
+        <div class="soc">
+          <div class="soc-num"><span id="soc">–</span><small>%</small></div>
+          <div class="track"><i id="socbar"></i></div>
+          <div class="soc-label">ระดับแบต (SOC)<span id="energy"></span></div>
+        </div>
+        <div class="power">
+          <div class="big"><span id="kw">–</span><small>kW</small></div>
+          <div id="flow" class="flow"></div>
+          <div class="pair"><span id="volt"></span><span id="amp"></span></div>
+        </div>
+      </div>
+      <div class="focus">
+        <div id="cellcard" class="panel"></div>
+        <div id="tempcard" class="panel"></div>
+      </div>
+      <dl id="more" class="more"></dl>
+      <p id="carnote" class="note"></p>
+    </div>
+  </section>
+
+  <section id="tab-cells" hidden>
+    <div id="cellhead"></div>
+    <div id="cellviews" class="seg" role="group" aria-label="วิธีเรียงเซลล์" hidden>
+      <button data-view="no">ตามหมายเลข</button>
+      <button data-view="low">ต่ำสุดก่อน</button>
+      <button data-view="map">ดูรวมทั้งแพ็ก</button>
+    </div>
+    <div id="cellgrid"></div>
+    <div id="tempgrid"></div>
+  </section>
+
+  <section id="tab-trend" hidden>
+    <div class="row between">
+      <p class="note" id="trendnote"></p>
+      <button id="csv">บันทึกเป็น CSV</button>
+    </div>
+    <div id="charts" class="charts"></div>
+  </section>
+
+  <section id="tab-tools" hidden>
+    <div class="tool">
+      <h2>หารุ่นที่ตรงกับรถ</h2>
+      <p>ลองถามรถด้วยชุดคำสั่งของทุกรุ่นที่แอพรู้จัก ใช้เมื่อเลือกรุ่นแล้วไม่มีค่าขึ้น</p>
+      <button id="detect">เริ่มค้นหา</button>
+      <div id="detectout"></div>
+    </div>
+    <div class="tool">
+      <h2>ค้นหารหัสที่รถตอบ</h2>
+      <p>ไล่อ่านทีละรหัสเพื่อหาแรงดันรายเซลล์หรือค่าอื่นที่ยังไม่มีใครเผยแพร่ เป็นการอ่านอย่างเดียว ทำตอนจอดนิ่งและเปิดรถไว้เท่านั้น</p>
+      <div class="row">
+        <label>กล่องควบคุม<select id="scanecu"></select></label>
+        <label>จากรหัส<input id="scanfrom" maxlength="4" size="5" autocapitalize="characters" spellcheck="false"></label>
+        <label>ถึงรหัส<input id="scanto" maxlength="4" size="5" autocapitalize="characters" spellcheck="false"></label>
+        <button id="scan">เริ่มสแกน</button>
+        <button id="scansave" hidden>บันทึกผล</button>
+      </div>
+      <div id="scanstate" role="status"></div>
+      <div id="scanout" class="scroll"></div>
+    </div>
+    <div class="tool">
+      <h2>ค่าที่รถรุ่นนี้ตอบ</h2>
+      <div id="support" class="scroll"></div>
+    </div>
+    <div class="tool">
+      <h2>บันทึกการสื่อสาร</h2>
+      <p>ใช้ตรวจเมื่อต่อไม่ติดหรือค่าเพี้ยน อาจมีเลขตัวถังรถอยู่ในไฟล์ ตรวจก่อนส่งให้คนอื่น</p>
+      <button id="logsave">บันทึกไฟล์ log</button>
+      <pre id="log" class="scroll"></pre>
+    </div>
+  </section>
+</main>
+
+<dialog id="celldialog">
+  <form method="dialog">
+    <h2>ใช้รหัส <span id="cd-did"></span> เป็นแรงดันรายเซลล์</h2>
+    <div class="row">
+      <label>รูปแบบ<select id="cd-fmt"></select></label>
+      <label>เริ่มที่ไบต์<input id="cd-off" type="number" min="0" max="500"></label>
+      <label>จำนวนเซลล์<input id="cd-count" type="number" min="1" max="400"></label>
+    </div>
+    <p id="cd-preview" class="scroll"></p>
+    <div class="row">
+      <button value="ok" class="primary">ใช้รหัสนี้</button>
+      <button value="cancel">ยกเลิก</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="js/elm.js"></script>
+<script src="js/profiles.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
