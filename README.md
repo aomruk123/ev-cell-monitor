@@ -18,7 +18,7 @@
 
 | รุ่น | รายเซลล์ | ที่มาของชุดคำสั่ง |
 | --- | --- | --- |
-| Geely EX2 | เฉพาะเซลล์สูงสุด/ต่ำสุด | ใช้ของ EX5 และแพลตฟอร์ม SEA **ยังไม่ยืนยันกับ EX2** |
+| Geely EX2 | ยังไม่มี | รถจริงตอบแบบ 11 บิต 500k จาก 7EA/7EC/7EF แต่**ยังไม่รู้รหัสของแต่ละค่า** ลองใช้ของ Geometry C อยู่ |
 | XPeng L03 | ครบทุกเซลล์ ละเอียด 20 mV | ใช้ของ G6 **ยังไม่ยืนยันกับ L03** |
 | Geely EX5 | เฉพาะเซลล์สูงสุด/ต่ำสุด | ผู้ใช้ทดสอบแล้ว |
 | XPeng G6 | ครบทุกเซลล์ ละเอียด 20 mV | ผู้ใช้ทดสอบแล้ว |
@@ -38,7 +38,7 @@
 ## แหล่งอ้างอิง
 
 - [geely-ex5-obd-mqtt-gateway](https://github.com/aciseau/geely-ex5-obd-mqtt-gateway) (MIT)
-- [Battery-Emulator](https://github.com/dalathegreat/Battery-Emulator) สูตรอุณหภูมิของแพลตฟอร์ม SEA
+- [Battery-Emulator](https://github.com/dalathegreat/Battery-Emulator) สูตรอุณหภูมิของแพลตฟอร์ม SEA และรหัสของ Geometry C
 - [xpcardata](https://github.com/stevelea/xpcardata/blob/main/docs/XPENG_G6_PIDs.md) ชุดคำสั่ง XPeng G6
 - [WiCAN vehicle profiles](https://github.com/meatpiHQ/wican-fw/tree/main/vehicle_profiles)
 - [OVMS3](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3)

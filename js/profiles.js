@@ -71,6 +71,20 @@
     { ecu: 'obc', did: 'EE07', every: 30, sig: { dcdcT: d => lin(u8(d), 1, -40) } },
   ];
 
+  // EX2: log จากรถจริงยืนยันว่าตอบแบบ 11 บิต จาก 7EA 7EC 7EF (28 ธ.ค. 2026)
+  // รหัสยืมจาก BMS ของ Geometry C ซึ่งตอบจาก 7EA เหมือนกัน ยังไม่ยืนยันกับ EX2
+  const ex2Ecus = {
+    bms: { label: 'กล่อง 7EA (น่าจะเป็นแบต)', bits: 11, tx: '7E2', rx: '7EA' },
+    e4: { label: 'กล่อง 7EC', bits: 11, tx: '7E4', rx: '7EC' },
+    e7: { label: 'กล่อง 7EF', bits: 11, tx: '7E7', rx: '7EF' },
+    e6: { label: 'กล่อง 7EE', bits: 11, tx: '7E6', rx: '7EE' },
+  };
+  const ex2Reads = [
+    { ecu: 'bms', did: '4B35', every: 2, sig: { soc: d => lin(u16(d), 0.1) } },
+    { ecu: 'bms', did: '4B1E', every: 4, sig: { cmaxNo: d => u8(d) } },
+    { ecu: 'bms', did: '4B20', every: 4, sig: { cminNo: d => u8(d) } },
+  ];
+
   const xpengEcus = {
     bms: { label: 'แบต (BMS)', bits: 11, tx: '704', rx: '784' },
     vcu: { label: 'ควบคุมรถ (VCU)', bits: 11, tx: '7E0', rx: '7E8' },
@@ -148,9 +162,10 @@
   // verified: 'model' = มีผู้ทดสอบกับรุ่นนี้แล้ว, 'sibling' = สูตรมาจากรถรุ่นใกล้เคียง
   const PROFILES = [
     {
-      id: 'geely-ex2', name: 'Geely EX2', verified: 'sibling', ecus: geelyEcus, reads: geelyReads, probe: ['bms', '4801'], scan: ['bms', '4800', '49FF'],
-      note: 'ใช้สูตรจาก Geely EX5 และรถเครือ Geely ที่มีคนทดสอบแล้ว ยังไม่มีข้อมูลยืนยันกับ EX2 ให้เทียบ SOC กับหน้าจอรถก่อนเชื่อค่าอื่น',
-      cellNote: 'ชุดคำสั่งที่มีอยู่บอกได้เฉพาะเซลล์ที่แรงดันสูงสุดและต่ำสุด พร้อมหมายเลขเซลล์ ยังไม่มีใครเผยแพร่รหัสอ่านครบทุกเซลล์',
+      id: 'geely-ex2', name: 'Geely EX2', verified: 'sibling', ecus: ex2Ecus, reads: ex2Reads, probe: ['bms', '4B35'], scan: ['bms', '4B00', '4BFF'],
+      auto: [0x4b, 0x11, 0x48, 0x49, 0xdf, 0x01, 0x10, 0x20, 0x22, 0x30, 0xb0, 0xd0, 0xdd, 0xee, 0xf1],
+      note: 'รู้แล้วว่า EX2 คุยผ่านหัวอ่านแบบไหน แต่ยังไม่รู้รหัสของแต่ละค่า ค่าที่ขึ้นใช้สูตรของ Geometry C จึงอาจผิด ให้เทียบ SOC กับหน้าจอรถก่อน',
+      cellNote: 'ยังไม่รู้รหัสแรงดันเซลล์ของ EX2',
     },
     {
       id: 'xpeng-l03', name: 'XPeng L03', verified: 'sibling', ecus: xpengEcus, reads: xpengReads, probe: ['bms', '1109'], scan: ['bms', '1100', '11FF'],

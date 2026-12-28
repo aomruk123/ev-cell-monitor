@@ -3,7 +3,7 @@ const assert = require('assert');
 const { Elm, parseResponse } = require('../js/elm.js');
 const { PROFILES, METRICS, guessCells } = require('../js/profiles.js');
 const { SimTransport } = require('../js/sim.js');
-const { diagnose, verdict } = require('../js/diag.js');
+const { diagnose, verdict, explore } = require('../js/diag.js');
 
 const P = id => PROFILES.find(p => p.id === id);
 const read = (id, did) => P(id).reads.find(r => r.did === did);
@@ -11,10 +11,10 @@ const near = (a, b, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${
 const after = (line, bits) => parseResponse(line, bits).messages[0].data.slice(3);
 
 // ข้อความจริงที่เจ้าของ smart #1 (เครือ Geely) บันทึกไว้
-near(read('geely-ex2', '4801').sig.soc(after('1EC6AE80056248015492', 29)), 43.3);
-near(read('geely-ex2', '4802').sig.amp(after('1EC6AE8005624802401F', 29)), 3.1, 1e-6);
-near(read('geely-ex2', '4803').sig.volt(after('1EC6AE8005624803999A', 29)), 393.22, 1e-6);
-near(read('geely-ex2', '4945').sig.tmax(after('1EC6AE800662494510195A', 29)), 14.9, 1e-6);
+near(read('geely-ex5', '4801').sig.soc(after('1EC6AE80056248015492', 29)), 43.3);
+near(read('geely-ex5', '4802').sig.amp(after('1EC6AE8005624802401F', 29)), 3.1, 1e-6);
+near(read('geely-ex5', '4803').sig.volt(after('1EC6AE8005624803999A', 29)), 393.22, 1e-6);
+near(read('geely-ex5', '4945').sig.tmax(after('1EC6AE800662494510195A', 29)), 14.9, 1e-6);
 // ตัวอย่างจากเอกสาร XPeng G6
 near(read('xpeng-l03', '1109').sig.soc(after('784 06 62 11 09 02 C6 00', 11)), 71);
 near(read('xpeng-l03', '0104').sig.speed(after('7E8 05 62 01 04 2B C4', 11)), 112.04);
@@ -49,7 +49,7 @@ for (const p of PROFILES) {
   const elm = new Elm(t, c => sent.push(c));
   await t.open(x => elm.onData(x), () => {});
   await elm.init();
-  for (const id of ['geely-ex2', 'xpeng-l03']) {
+  for (const id of ['geely-ex2', 'geely-ex5', 'xpeng-l03']) {
     for (const r of P(id).reads) {
       const d = await elm.readDid(P(id).ecus[r.ecu], r.did);
       for (const [k, f] of Object.entries(r.sig || {})) {
@@ -60,7 +60,7 @@ for (const p of PROFILES) {
     }
   }
   await assert.rejects(elm.readDid(P('xpeng-l03').ecus.bms, '11FE'), e => e.code === 'NRC');
-  await assert.rejects(elm.readDid(P('byd').ecus.bms, '0005'), e => e.code === 'NO_DATA');
+  await assert.rejects(elm.readDid({ bits: 11, tx: '710', rx: '718' }, '0005'), e => e.code === 'NO_DATA');
   await assert.rejects(elm.readDid(P('byd').ecus.bms, '2E00FF'), e => e.code === 'BAD_DID');
   // หัวอ่านเงียบ: ต้องหมดเวลา แล้วกลับมาใช้ได้
   const w = t.write; t.write = async () => {};
@@ -91,7 +91,7 @@ for (const p of PROFILES) {
     }
   }
   const open = async o => { const c = new Clone(o), e = new Elm(c, x => sent.push(x)); await c.open(x => e.onData(x), () => {}); await e.init(); return e; };
-  const bms = P('geely-ex2').ecus.bms, obc = P('geely-ex2').ecus.obc;
+  const bms = P('geely-ex5').ecus.bms, obc = P('geely-ex5').ecus.obc;
   for (const bi of [true, false]) {
     const e = await open({ bi, bus: 7 });
     assert.strictEqual((await e.readDid(bms, '4801')).length, 2, 'bi=' + bi);
@@ -109,6 +109,34 @@ for (const p of PROFILES) {
   assert.strictEqual(r.heard[7], 2);
   assert.strictEqual((await live.readDid(bms, '4801')).length, 2);
   r = await diagnose(live, () => {}, () => true, 50); assert.ok(r.stopped);
+
+  /* หัวอ่านกับ Geely EX2 ตัวจริง ตาม log 28 ธ.ค. 2026: รับ ATSH แต่คำขอไปถึงทุกกล่อง, ไม่มี ATMA, 29 บิตได้ CAN ERROR */
+  class Ex2 extends SimTransport {
+    constructor() { super(); this.delay = 0; }
+    reply(c) {
+      if (c === 'ATMA') return '?';
+      if (/^(ATCF|ATCM|ATST)/.test(c)) return 'OK';
+      if (c.startsWith('AT')) { if (c.startsWith('ATFCSH')) this.fc = c.slice(6); return super.reply(c); }
+      if (this.p !== '6') return 'CAN ERROR';
+      if (c === '0100') return '7EE06410080000000AA';
+      if (c === '22F186') return '7EF0462F18601AAAAAA\r7EC0462F18601AAAAAA\r7EA0462F18601AAAAAA';
+      if (c === '22F187') return '7EF100D62F187363630\r7EC100D62F187363630\r7EA100D62F187363630' + (this.fc === '7E7' ? '\r7EF2138333830353234' : '');
+      this.rx = '7EA';
+      const r = super.reply(c);
+      if (/7F22/.test(r)) return 'NO DATA';
+      return r.includes('\r') && this.fc !== '7E2' ? r.split('\r')[0] : r;
+    }
+  }
+  const ec = new Ex2(), ex = new Elm(ec, x => sent.push(x));
+  await ec.open(x => ex.onData(x), () => {}); await ex.init();
+  r = await diagnose(ex, () => {}, () => false, 50);
+  assert.deepStrictEqual(r.ecus.map(x => x.tx + x.rx).sort(), ['7E27EA', '7E47EC', '7E77EF']);
+  assert.ok(r.shared && verdict(r)[0].includes('3 กล่อง'));
+  const hits = await explore(ex, ['7EA', '7EC', '7EF', '7EE'], [0x4b], () => {}, () => false, () => {});
+  assert.deepStrictEqual(hits.map(h => h.rx + h.did).sort(), ['7EA4B1E', '7EA4B20', '7EA4B35', '7EA4B53']);
+  const long = hits.find(h => h.did === '4B53');
+  assert.deepStrictEqual(guessCells(long.d), { fmt: 'u16mv', offset: 0, count: 104 }); assert.strictEqual(long.d2.length, 208);
+  assert.ok(!sent.includes('22F190'), 'ต้องไม่อ่านเลขตัวถัง');
 
   assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}$)/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
   console.log('ผ่านทั้งหมด');

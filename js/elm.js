@@ -158,8 +158,9 @@
         }
       }
     }
-    if (Object.keys(open).length) status = 'INCOMPLETE';
-    return { messages, status };
+    const partial = Object.values(open);
+    if (partial.length) status = 'INCOMPLETE';
+    return { messages, partial, status };
   }
 
   class Elm {
@@ -212,7 +213,7 @@
       out = out.replace(/>[\s\S]*$/, '').split(/[\r\n]+/).map(s => s.trim())
         .filter((s, i) => s && !(i <= 1 && s.replace(/\s/g, '').toUpperCase() === text.replace(/\s/g, '').toUpperCase()))
         .join('\n');
-      this.log(text, out);
+      if (!(this.quiet && /^(NO DATA)?$/.test(out))) this.log(text, out);
       return out;
     }
     /* ฟังสัญญาณบนสายโดยไม่ส่งอะไร */

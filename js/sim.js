@@ -35,8 +35,12 @@
       const vcu = {
         '0104': () => be(c.speed * 100, 2), '0327': () => [(47 + 40) * 2], '0328': () => [(31 + 40) * 2], '0325': () => [(52 + 40) * 2], '0102': () => be(1382, 2), '0101': () => be(8421, 3),
       };
+      // EX2 จำลอง: รหัสรายเซลล์ 4B53 สมมติขึ้นเพื่อลองเครื่องมือสแกน
+      const ex2 = {
+        '4B35': () => be(c.soc * 10, 2), '4B1E': () => [c.cells.indexOf(c.max) + 1], '4B20': () => [c.cells.indexOf(c.min) + 1], '4B53': () => c.cells.flatMap(v => be(v * 1000, 2)),
+      };
       const obc = { EE1F: () => [38 + 40], EE07: () => [41 + 40] };
-      const map = { '1EC6AE80': geely, '1ECA0E80': obc, 784: xpeng, '7E8': vcu }[rx];
+      const map = { '1EC6AE80': geely, '1ECA0E80': obc, 784: xpeng, '7E8': vcu, '7EA': ex2, '7EC': {}, '7EF': {}, '7EE': {} }[rx];
       if (!map) return null;
       return map[did] ? map[did]() : false;
     }
@@ -67,6 +71,7 @@
         const rx = { '1DD01635': '1EC6AE80', '1DD01650': '1ECA0E80' }[this.cp + this.sh];
         return this.p === '7' && rx ? rx + '0462F18601AAAAAA' : 'NO DATA';
       }
+      if (this.p === '6' && this.sh === '7DF') this.rx = '7EA';
       const did = cmd.slice(2), data = this.car.did(this.rx, did);
       if (data === null) return 'NO DATA';
       if (data === false) return this.rx + '037F2231AAAAAAAA';

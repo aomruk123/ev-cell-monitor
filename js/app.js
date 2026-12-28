@@ -3,7 +3,7 @@
   const { BleTransport, SerialTransport, Elm, sleep } = window.OBD;
   const { METRICS, PROFILES, CELL_FORMATS, decodeCells, guessCells } = window.CARS;
   const { SimTransport, SIM_IDS } = window.SIM;
-  const { diagnose, verdict, NAMES } = window.DIAG;
+  const { diagnose, verdict, explore, NAMES } = window.DIAG;
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -23,7 +23,7 @@
   /* ---------- การเชื่อมต่อ ---------- */
   function log(cmd, out) {
     logLines.push(`${new Date().toLocaleTimeString('en-GB')}  ${cmd}  ->  ${out.replace(/\n/g, ' | ')}`);
-    if (logLines.length > 4000) logLines.splice(0, 1000);
+    if (logLines.length > 20000) logLines.splice(0, 1000);
   }
   function notice(html) { $('notice').hidden = !html; $('notice').innerHTML = html || ''; }
 
@@ -181,6 +181,7 @@
       ? `<b>หัวอ่านนี้ใช้กับ ${esc(car.name)} ไม่ได้</b><br>${esc(S.fatal)} หัวอ่าน ELM327 ราคาถูกบางตัวตัดคำสั่งส่วนนี้ออก ต้องเปลี่ยนเป็นหัวอ่านที่รองรับครบ`
       : recs.every(x => x.code === 'BUS')
         ? '<b>หัวอ่านต่อเข้าระบบของรถไม่ได้</b><br>บลูทูธและไฟเลี้ยงปกติ แต่หัวอ่านคุยกับรถไม่ได้ เปิดรถให้อยู่ที่ READY แล้วกดตรวจ แอพจะหาว่ารถคันนี้คุยทางไหน<br><button data-act="diag">ตรวจการต่อกับรถ</button>'
+      : car.auto ? `<b>รถไม่ตอบรหัสที่แอพรู้จัก</b><br>ให้แอพไล่หารหัสของ ${esc(car.name)} คันนี้ ทำตอนจอดนิ่งและเปิดรถไว้ที่ READY<br><button data-act="auto">หารหัสอัตโนมัติ</button>`
       : `<b>รถยังไม่ตอบคำขอ</b><br>เปิดรถให้อยู่ในสถานะพร้อมขับ (READY) แล้วรอสักครู่ ถ้ายังเงียบ ชุดคำสั่งอาจไม่ตรงกับ ${esc(car.name)} คันนี้<br><button data-go="tools">ไปหารุ่นที่ตรงกับรถ</button>`);
   }
   let lastSample = 0;
@@ -437,6 +438,9 @@
     $('scan').disabled = !(ready || (busy && busy === 'scan'));
     $('scan').textContent = busy === 'scan' ? 'หยุด' : 'เริ่มสแกน';
     $('scansave').hidden = !scanRows.length;
+    $('autobox').hidden = !car.auto;
+    $('auto').disabled = !(ready || busy === 'auto');
+    $('auto').textContent = busy === 'auto' ? 'หยุดและเก็บผล' : 'หารหัสอัตโนมัติ';
     const recs = Object.values(S.reads);
     $('support').innerHTML = !recs.length ? '<p class="note">จะแสดงเมื่อเชื่อมต่อแล้ว</p>'
       : `<table><thead><tr><th>ค่า</th><th>รหัส</th><th>ผล</th></tr></thead><tbody>${recs.map(x => `<tr><td>${esc(x.r.sig ? Object.keys(x.r.sig).map(k => METRICS[k][0]).join(', ') : x.r.temps ? 'อุณหภูมิรายจุด' : x.r.part ? `โมดูล ${x.r.mod + 1}` : 'แรงดันรายเซลล์' + (x.r.custom ? ' (ตั้งเอง)' : ''))}</td><td><code>${x.r.did}</code></td><td>${x.ok ? 'อ่านได้' : esc(x.error || 'กำลังอ่าน')}</td></tr>`).join('')}</tbody></table>`;
@@ -458,7 +462,7 @@
       const rows = r.ecus.map(e => `<tr><td><code>${e.tx}</code></td><td><code>${e.rx}</code></td><td>${(e.dids || []).join(', ') || '–'}</td></tr>`).join('');
       log('ผลตรวจ', JSON.stringify(r));
       $('diagout').innerHTML = `<p><b>${esc(head)}</b><br>${esc(body)}</p>
-        <p class="note">สัญญาณที่ได้ยิน: ${Object.entries(r.heard).map(([p, n]) => `${NAMES[p]} ${n} ข้อความ`).join(', ')}</p>
+        <p class="note">สัญญาณที่ได้ยิน: ${Object.entries(r.heard).map(([p, n]) => `${NAMES[p]} ${n === null ? 'ฟังไม่ได้' : n + ' ข้อความ'}`).join(', ')}</p>
         ${rows ? `<table><thead><tr><th>ส่งไปที่</th><th>ตอบจาก</th><th>รหัสที่อ่านได้</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
         <button data-act="savelog">บันทึกไฟล์ log</button>`;
     } catch (e) {
@@ -501,6 +505,7 @@
     if (b.dataset.act === 'serial') connect(new SerialTransport());
     if (b.dataset.act === 'demo') startDemo();
     if (b.dataset.act === 'diag') { showTab('tools'); if (busy !== 'diag') runDiag(); }
+    if (b.dataset.act === 'auto') { showTab('tools'); $('autobox').scrollIntoView(); if (busy !== 'auto') runAuto(); }
     if (b.dataset.act === 'savelog') $('logsave').click();
     if (b.dataset.go) showTab(b.dataset.go);
     if (b.dataset.car) { setCar(b.dataset.car); showTab('main'); }
@@ -542,15 +547,38 @@
     $('scanstate').textContent = why || `${n > b ? 'สแกนครบแล้ว' : 'หยุดแล้ว'} พบ ${scanRows.length} รหัส`;
     render(); renderScan();
   };
+  let autoStop = false;
+  async function runAuto() {
+    if (busy === 'auto') { autoStop = true; return; }
+    if (state !== 'on' || busy || !car.auto) return;
+    if ((S.v.speed || 0) > 1 && !demo) { $('autostate').textContent = 'รถกำลังวิ่งอยู่ จอดให้นิ่งก่อน'; return; }
+    const id = session, keyOf = rx => Object.keys(car.ecus).find(k => car.ecus[k].rx === rx);
+    const say = m => { $('autostate').textContent = m; };
+    busy = 'auto'; autoStop = false; scanRows = [];
+    render(); renderScan();
+    try {
+      await explore(elm, Object.values(car.ecus).map(e => e.rx), car.auto, say, () => autoStop || id !== session, r => {
+        if (id !== session) return;
+        r.ecu = keyOf(r.rx);
+        if (r.d) scanRows.push(r); else log('อ่านชุดยาวไม่ได้', `${r.rx} ${r.did} ${r.error}`);
+        renderScan();
+      });
+      say(`${autoStop ? 'หยุดแล้ว' : 'สแกนครบแล้ว'} พบ ${scanRows.length} รหัส กดบันทึกผลด้านล่างก่อนปิดหน้านี้`);
+    } catch (e) { say(`หยุดกลางทาง: ${e.message} พบแล้ว ${scanRows.length} รหัส`); }
+    busy = false;
+    for (const x of Object.values(S.reads)) x.fails = 0;
+    render(); renderScan();
+  }
+  $('auto').onclick = runAuto;
   const toHex = d => d.map(x => x.toString(16).toUpperCase().padStart(2, '0')).join(' ');
   function renderScan() {
     $('scanout').innerHTML = scanRows.length ? `<table><thead><tr><th>รหัส</th><th>ไบต์</th><th>ข้อมูล</th></tr></thead><tbody>${scanRows.map((r, i) => {
       const g = guessCells(r.d);
-      return `<tr><td><code>${r.did}</code></td><td>${r.d.length}</td><td><code>${toHex(r.d.slice(0, 48))}${r.d.length > 48 ? ' …' : ''}</code>${g ? `<br>คล้ายแรงดัน ${g.count} เซลล์ ` : ''}${r.d.length >= 8 ? `<br><button data-use="${i}">ใช้เป็นแรงดันรายเซลล์</button>` : ''}</td></tr>`;
+      return `<tr><td><code>${r.did}</code>${r.rx ? `<br><small>${r.rx}</small>` : ''}</td><td>${r.d.length}</td><td><code>${toHex(r.d.slice(0, 48))}${r.d.length > 48 ? ' …' : ''}</code>${g ? `<br>คล้ายแรงดัน ${g.count} เซลล์ ` : ''}${r.d.length >= 8 ? `<br><button data-use="${i}">ใช้เป็นแรงดันรายเซลล์</button>` : ''}</td></tr>`;
     }).join('')}</tbody></table>` : '';
     $('scansave').hidden = !scanRows.length;
   }
-  $('scansave').onclick = () => save(`scan-${car.id}-${stamp()}.csv`, 'ecu,did,length,data\r\n' + scanRows.map(r => `${car.ecus[r.ecu].tx},${r.did},${r.d.length},${toHex(r.d)}`).join('\r\n'), 'text/csv');
+  $('scansave').onclick = () => save(`scan-${car.id}-${stamp()}.csv`, 'ecu,did,length,data,data_again\r\n' + scanRows.map(r => `${r.rx || car.ecus[r.ecu].tx},${r.did},${r.d.length},${toHex(r.d)},${r.d2 ? toHex(r.d2) : ''}`).join('\r\n'), 'text/csv');
 
   let picked = null;
   function openCellDialog(i) {
