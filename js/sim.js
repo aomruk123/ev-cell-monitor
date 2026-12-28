@@ -50,14 +50,23 @@
     async write(text) {
       const cmd = text.trim().toUpperCase();
       const out = this.reply(cmd) + '\r\r>';
-      setTimeout(() => { for (let i = 0; i < out.length; i += 20) this.onData(out.slice(i, i + 20)); }, this.delay);
+      const send = () => { for (let i = 0; i < out.length; i += 20) this.onData(out.slice(i, i + 20)); };
+      if (this.delay) setTimeout(send, this.delay); else Promise.resolve().then(send);
     }
     reply(cmd) {
       if (cmd === 'ATZ' || cmd === 'ATI') return 'ELM327 v1.5';
       if (cmd === 'ATRV') return '13.8V';
+      if (cmd === 'ATMA') return this.p === '7' ? '1EC6AE800102030405060708' : '';
+      if (cmd.startsWith('ATSP')) this.p = cmd.slice(4);
+      if (cmd.startsWith('ATCP')) this.cp = cmd.slice(4);
+      if (cmd.startsWith('ATSH')) this.sh = cmd.slice(4);
       if (cmd.startsWith('ATCRA')) { this.rx = cmd.slice(5); return 'OK'; }
       if (cmd.startsWith('AT')) return 'OK';
       if (!/^22[0-9A-F]{4}$/.test(cmd)) return 'NO DATA';
+      if (cmd === '22F186') {
+        const rx = { '1DD01635': '1EC6AE80', '1DD01650': '1ECA0E80' }[this.cp + this.sh];
+        return this.p === '7' && rx ? rx + '0462F18601AAAAAA' : 'NO DATA';
+      }
       const did = cmd.slice(2), data = this.car.did(this.rx, did);
       if (data === null) return 'NO DATA';
       if (data === false) return this.rx + '037F2231AAAAAAAA';

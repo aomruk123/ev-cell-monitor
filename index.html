@@ -76,6 +76,12 @@
 
   <section id="tab-tools" hidden>
     <div class="tool">
+      <h2>ตรวจการต่อกับรถ</h2>
+      <p>ใช้เมื่อหัวอ่านต่อติดแต่ไม่มีค่าขึ้น แอพจะฟังสัญญาณของรถและหากล่องควบคุมที่ตอบ เป็นการอ่านอย่างเดียว ใช้เวลาราว 2–4 นาที ทำตอนจอดนิ่งและเปิดรถไว้ที่ READY เท่านั้น</p>
+      <button id="diag">เริ่มตรวจ</button>
+      <div id="diagout" class="stack" role="status"></div>
+    </div>
+    <div class="tool">
       <h2>หารุ่นที่ตรงกับรถ</h2>
       <p>ลองถามรถด้วยชุดคำสั่งของทุกรุ่นที่แอพรู้จัก ใช้เมื่อเลือกรุ่นแล้วไม่มีค่าขึ้น</p>
       <button id="detect">เริ่มค้นหา</button>
@@ -126,6 +132,7 @@
 <script src="js/elm.js"></script>
 <script src="js/profiles.js"></script>
 <script src="js/sim.js"></script>
+<script src="js/diag.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

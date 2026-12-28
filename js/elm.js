@@ -172,6 +172,8 @@
       this.ecuKey = null;
       this.flowControl = true;
       this.version = '';
+      this.wake = false;
+      this.proto = null;
     }
     onData(text) {
       this.buf += text;
@@ -213,12 +215,33 @@
       this.log(text, out);
       return out;
     }
+    /* ฟังสัญญาณบนสายโดยไม่ส่งอะไร */
+    monitor(ms) {
+      const run = async () => {
+        this.buf = '';
+        await this.t.write('ATMA\r');
+        for (let i = 0; i < ms / 50 && !this.buf.includes('>'); i++) await sleep(50);
+        let out = this.buf;
+        if (!out.includes('>')) {
+          const waiting = this._wait(2000);
+          await this.t.write('\r');
+          out = (await waiting) || this.buf;
+          await sleep(100);
+        }
+        const lines = out.replace(/>/g, '').split(/[\r\n]+/).map(s => s.trim()).filter(s => s && s !== 'ATMA');
+        this.log('ATMA', lines.slice(0, 40).join('\n') + (lines.length > 40 ? `\n(ทั้งหมด ${lines.length} บรรทัด)` : ''));
+        return lines.join('\n');
+      };
+      const p = this.chain.then(run, run);
+      this.chain = p.catch(() => {});
+      return p;
+    }
     async init() {
       try { await this.cmd('ATZ', 5000); } catch (e) { /* บางรุ่นรีเซ็ตช้า */ }
       await sleep(this.t.fast ? 0 : 600);
       for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH1', 'ATAT1', 'ATST64']) await this.cmd(c);
       this.version = (await this.cmd('ATI')).split('\n').pop();
-      this.ecuKey = null;
+      this.ecuKey = null; this.proto = null; this.wake = false;
     }
     async voltage() {
       const m = (await this.cmd('ATRV')).match(/(\d+(?:\.\d+)?)\s*V/i);
@@ -231,13 +254,23 @@
       const hex = ecu.bits === 29 ? /^[01][0-9A-F]{7}$/ : /^[0-7][0-9A-F]{2}$/;
       if (!hex.test(ecu.tx) || !hex.test(ecu.rx)) throw new ObdError('BAD_ECU', 'ที่อยู่กล่องควบคุมไม่ถูกต้อง');
       const must = ecu.bits === 29
-        ? ['ATSP7', 'ATCP' + ecu.tx.slice(0, 2), 'ATSH' + ecu.tx.slice(2)]
-        : ['ATSP6', 'ATSH' + ecu.tx];
+        ? ['ATCP' + ecu.tx.slice(0, 2), 'ATSH' + ecu.tx.slice(2)]
+        : ['ATSH' + ecu.tx];
       await this.cmd('ATAR');
+      if (!this.wake || this.proto !== ecu.bits) must.unshift(ecu.bits === 29 ? 'ATSP7' : 'ATSP6');
+      if (this.wake && this.proto !== ecu.bits) {
+        // ให้หัวอ่านเปิดช่องสัญญาณด้วยคำขอมาตรฐานก่อน แล้วค่อยเปลี่ยนที่อยู่
+        await this.cmd(must.shift());
+        for (const c of ecu.bits === 29 ? ['ATCP18', 'ATSHDB33F1'] : ['ATSH7DF']) await this.cmd(c);
+        await this.cmd('0100', 12000);
+        this.proto = ecu.bits;
+      }
       for (const c of must) {
         if ((await this.cmd(c)).includes('?')) {
           throw new ObdError('ADAPTER', `หัวอ่านไม่รองรับคำสั่ง ${c} ที่รถรุ่นนี้ต้องใช้`);
         }
+        // บางหัวอ่านถามรถด้วย 0100 เองก่อน ถ้ารถไม่ตอบแบบนั้นจะขึ้น UNABLE TO CONNECT จึงสั่งข้าม
+        if (c.startsWith('ATSP')) await this.cmd('ATBI');
       }
       await this.cmd('ATCRA' + ecu.rx);
       let fc = true;
@@ -261,6 +294,12 @@
         if (neg) throw new ObdError('NRC', 'รถปฏิเสธคำขอ (NRC ' + neg.data[2].toString(16).toUpperCase().padStart(2, '0') + ')');
         const pending = mine.some(m => m.data[0] === 0x7f && m.data[2] === 0x78);
         if (attempt < 1 && (pending || status === 'CORRUPT' || status === 'STOPPED')) continue;
+        if (status === 'BUS' && !this.wake) {
+          this.wake = true; this.proto = null; this.ecuKey = null;
+          await this.setEcu(ecu);
+          attempt = -1;
+          continue;
+        }
         const text = {
           NO_DATA: 'รถไม่ตอบรหัสนี้', BUS: 'ต่อเข้าระบบของรถไม่ได้', CORRUPT: 'ข้อมูลมาไม่ครบ',
           INCOMPLETE: 'ข้อมูลหลายเฟรมมาไม่ครบ', UNKNOWN_CMD: 'หัวอ่านไม่รู้จักคำสั่ง',

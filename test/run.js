@@ -3,6 +3,7 @@ const assert = require('assert');
 const { Elm, parseResponse } = require('../js/elm.js');
 const { PROFILES, METRICS, guessCells } = require('../js/profiles.js');
 const { SimTransport } = require('../js/sim.js');
+const { diagnose, verdict } = require('../js/diag.js');
 
 const P = id => PROFILES.find(p => p.id === id);
 const read = (id, did) => P(id).reads.find(r => r.did === did);
@@ -65,6 +66,50 @@ for (const p of PROFILES) {
   const w = t.write; t.write = async () => {};
   const slow = elm.cmd('ATI', 50); await assert.rejects(slow, e => e.code === 'TIMEOUT');
   t.write = w; assert.ok((await elm.cmd('ATI')).includes('ELM327'));
-  assert.ok(sent.every(c => /^(AT|22[0-9A-F]{4}$)/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
+
+  /* หัวอ่านรุ่นถูก v1.5: ถาม 0100 เองก่อนเมื่อเพิ่งเลือกโปรโตคอล ถ้าไม่ได้คำตอบจะขึ้น UNABLE TO CONNECT
+     bi = รู้จัก ATBI, bus = โปรโตคอลที่รถใช้ (null = ขา CAN เงียบ) */
+  class Clone extends SimTransport {
+    constructor(o) { super(); Object.assign(this, { delay: 0, active: false, p: 0, sh: '', cp: '', all: false }, o); }
+    reply(c) {
+      if (c === '') return '';
+      if (c.startsWith('ATSP')) { this.p = +c.slice(4); this.active = false; return 'OK'; }
+      if (c === 'ATBI') { if (!this.bi) return '?'; this.active = true; return 'OK'; }
+      if (c === 'ATAR') { this.rx = null; this.all = false; return 'OK'; }
+      if (c.startsWith('ATCM')) { this.all = true; return 'OK'; }
+      if (c.startsWith('ATCP')) { this.cp = c.slice(4); return 'OK'; }
+      if (c.startsWith('ATSH')) { this.sh = c.slice(4); return 'OK'; }
+      if (c === 'ATMA') return this.chat && this.p === this.bus ? '1EC6AE800102030405060708\r1EC6AE800102030405060708' : '';
+      if (c.startsWith('AT')) return super.reply(c);
+      const ok = this.p === this.bus;
+      if (!this.active) { if (!ok || this.rx) return 'UNABLE TO CONNECT'; this.active = true; }
+      if (!ok) return 'CAN ERROR';
+      const rx = this.cp + this.sh === '1DD01635' ? '1EC6AE80' : null;
+      if (c === '0100' || !rx || !(this.all || this.rx === rx)) return 'NO DATA';
+      if (c === '22F186') return rx + '0462F18601000000';
+      this.rx = rx; return super.reply(c);
+    }
+  }
+  const open = async o => { const c = new Clone(o), e = new Elm(c, x => sent.push(x)); await c.open(x => e.onData(x), () => {}); await e.init(); return e; };
+  const bms = P('geely-ex2').ecus.bms, obc = P('geely-ex2').ecus.obc;
+  for (const bi of [true, false]) {
+    const e = await open({ bi, bus: 7 });
+    assert.strictEqual((await e.readDid(bms, '4801')).length, 2, 'bi=' + bi);
+    assert.strictEqual(e.wake, !bi);
+    await assert.rejects(e.readDid(obc, 'EE1F'), x => x.code === 'NO_DATA');
+    assert.strictEqual((await e.readDid(bms, '4803')).length, 2);
+  }
+  const dead = await open({ bi: true, bus: null });
+  await assert.rejects(dead.readDid(bms, '4801'), x => x.code === 'BUS');
+  let r = await diagnose(dead, () => {}, () => false, 50);
+  assert.ok(!r.alive.length && !r.ecus.length); assert.ok(verdict(r)[0].includes('ไม่ได้ยิน'));
+  const live = await open({ bi: false, bus: 7, chat: true });
+  r = await diagnose(live, () => {}, () => false, 50);
+  assert.deepStrictEqual(r.ecus.map(x => [x.tx, x.rx, x.dids[0]]), [['1DD01635', '1EC6AE80', '4801']]);
+  assert.strictEqual(r.heard[7], 2);
+  assert.strictEqual((await live.readDid(bms, '4801')).length, 2);
+  r = await diagnose(live, () => {}, () => true, 50); assert.ok(r.stopped);
+
+  assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}$)/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
   console.log('ผ่านทั้งหมด');
 })().catch(e => { console.error(e); process.exit(1); });

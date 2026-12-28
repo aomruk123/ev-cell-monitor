@@ -3,6 +3,7 @@
   const { BleTransport, SerialTransport, Elm, sleep } = window.OBD;
   const { METRICS, PROFILES, CELL_FORMATS, decodeCells, guessCells } = window.CARS;
   const { SimTransport, SIM_IDS } = window.SIM;
+  const { diagnose, verdict, NAMES } = window.DIAG;
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -156,7 +157,7 @@
             if (rec.ok) for (const k of Object.keys(r.sig || {})) S.direct[k] = true;
           } catch (e) {
             if (id !== session) return;
-            rec.ok = false; rec.fails++; rec.error = e.message;
+            rec.ok = false; rec.fails++; rec.error = e.message; rec.code = e.code;
             if (e.code === 'ADAPTER') { S.fatal = e.message; break; }
           }
           derive();
@@ -178,6 +179,8 @@
     S.warned = true;
     notice(S.fatal
       ? `<b>หัวอ่านนี้ใช้กับ ${esc(car.name)} ไม่ได้</b><br>${esc(S.fatal)} หัวอ่าน ELM327 ราคาถูกบางตัวตัดคำสั่งส่วนนี้ออก ต้องเปลี่ยนเป็นหัวอ่านที่รองรับครบ`
+      : recs.every(x => x.code === 'BUS')
+        ? '<b>หัวอ่านต่อเข้าระบบของรถไม่ได้</b><br>บลูทูธและไฟเลี้ยงปกติ แต่หัวอ่านคุยกับรถไม่ได้ เปิดรถให้อยู่ที่ READY แล้วกดตรวจ แอพจะหาว่ารถคันนี้คุยทางไหน<br><button data-act="diag">ตรวจการต่อกับรถ</button>'
       : `<b>รถยังไม่ตอบคำขอ</b><br>เปิดรถให้อยู่ในสถานะพร้อมขับ (READY) แล้วรอสักครู่ ถ้ายังเงียบ ชุดคำสั่งอาจไม่ตรงกับ ${esc(car.name)} คันนี้<br><button data-go="tools">ไปหารุ่นที่ตรงกับรถ</button>`);
   }
   let lastSample = 0;
@@ -429,6 +432,8 @@
   function renderTools() {
     const ready = state === 'on' && !busy;
     $('detect').disabled = !ready;
+    $('diag').disabled = !(ready || busy === 'diag');
+    $('diag').textContent = busy === 'diag' ? 'หยุด' : 'เริ่มตรวจ';
     $('scan').disabled = !(ready || (busy && busy === 'scan'));
     $('scan').textContent = busy === 'scan' ? 'หยุด' : 'เริ่มสแกน';
     $('scansave').hidden = !scanRows.length;
@@ -439,6 +444,31 @@
     log.textContent = logLines.slice(-150).join('\n');
     if (stick) log.scrollTop = log.scrollHeight;
   }
+  let diagStop = false;
+  async function runDiag() {
+    if (busy === 'diag') { diagStop = true; return; }
+    if (state !== 'on' || busy) return;
+    if ((S.v.speed || 0) > 1 && !demo) { $('diagout').innerHTML = '<p>รถกำลังวิ่งอยู่ จอดให้นิ่งก่อนตรวจ</p>'; return; }
+    const id = session;
+    busy = 'diag'; diagStop = false;
+    render();
+    try {
+      const r = await diagnose(elm, m => { $('diagout').innerHTML = `<p>${esc(m)}</p>`; }, () => diagStop || id !== session);
+      const [head, body] = verdict(r);
+      const rows = r.ecus.map(e => `<tr><td><code>${e.tx}</code></td><td><code>${e.rx}</code></td><td>${(e.dids || []).join(', ') || '–'}</td></tr>`).join('');
+      log('ผลตรวจ', JSON.stringify(r));
+      $('diagout').innerHTML = `<p><b>${esc(head)}</b><br>${esc(body)}</p>
+        <p class="note">สัญญาณที่ได้ยิน: ${Object.entries(r.heard).map(([p, n]) => `${NAMES[p]} ${n} ข้อความ`).join(', ')}</p>
+        ${rows ? `<table><thead><tr><th>ส่งไปที่</th><th>ตอบจาก</th><th>รหัสที่อ่านได้</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+        <button data-act="savelog">บันทึกไฟล์ log</button>`;
+    } catch (e) {
+      $('diagout').innerHTML = `<p>ตรวจไม่สำเร็จ: ${esc(e.message)}</p>`;
+    }
+    busy = false;
+    for (const x of Object.values(S.reads)) x.fails = 0;
+    render();
+  }
+  $('diag').onclick = runDiag;
   $('detect').onclick = async () => {
     if (state !== 'on' || busy) return;
     busy = 'detect';
@@ -470,6 +500,8 @@
     if (b.dataset.act === 'ble') connect(new BleTransport());
     if (b.dataset.act === 'serial') connect(new SerialTransport());
     if (b.dataset.act === 'demo') startDemo();
+    if (b.dataset.act === 'diag') { showTab('tools'); if (busy !== 'diag') runDiag(); }
+    if (b.dataset.act === 'savelog') $('logsave').click();
     if (b.dataset.go) showTab(b.dataset.go);
     if (b.dataset.car) { setCar(b.dataset.car); showTab('main'); }
     if (b.dataset.use) openCellDialog(b.dataset.use);
