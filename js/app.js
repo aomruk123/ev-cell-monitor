@@ -144,8 +144,7 @@
           const key = r.ecu + r.did;
           const rec = S.reads[key] || (S.reads[key] = { r, fails: 0, ok: false, error: '' });
           // รหัสที่ล้มเหลวซ้ำจะถูกลองใหม่นานๆ ครั้ง ไม่ให้ถ่วงค่าที่ใช้ได้
-          const slow = r.long && elm.longMode && elm.longMode[1] === 'slow' ? 4 : 1;
-          const every = rec.fails >= 2 ? Math.max(40, r.every) : r.every * slow;
+          const every = rec.fails >= 2 ? Math.max(40, r.every) : r.every;
           if (round % every !== 0 && !(rec.fails === 1)) continue;
           while (busy && id === session) await sleep(150);
           if (id !== session || state !== 'on') return;
@@ -350,7 +349,7 @@
     if (list.length && v.cellCount && list.length < v.cellCount) {
       const miss = [];
       for (let i = 0; i < v.cellCount; i++) if (S.cells[i] === undefined) { const m = miss[miss.length - 1]; if (m && m[1] === i) m[1] = i + 1; else miss.push([i + 1, i + 1]); }
-      $('cellhead').innerHTML += `<p>${ICON.warn.replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px"')} ได้มา ${list.length} จาก ${v.cellCount} เซลล์ ยังขาดเซลล์ที่ ${miss.map(m => (m[0] === m[1] ? m[0] : `${m[0]}–${m[1]}`)).join(', ')} เพราะหัวอ่านส่งข้อมูลมาไม่ครบ แอพกำลังลองอ่านเพิ่ม</p>`;
+      $('cellhead').innerHTML += `<p>${ICON.warn.replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px"')} ได้มา ${list.length} จาก ${v.cellCount} เซลล์ ยังขาดเซลล์ที่ ${miss.map(m => (m[0] === m[1] ? m[0] : `${m[0]}–${m[1]}`)).join(', ')} ${elm && elm.longGaveUp ? 'ลองครบทุกวิธีแล้ว หัวอ่านตัวนี้ส่งข้อมูลชุดยาวได้ไม่ครบ' : 'เพราะหัวอ่านส่งข้อมูลมาไม่ครบ แอพกำลังลองวิธีอื่น'}</p>`;
     }
     // เซลล์สูงสุดที่รถแจ้งต้องตรงกับช่องเดียวกันในรายการ ถ้าไม่ตรงแปลว่าลำดับอาจเพี้ยน
     const top = v.cmaxNo && S.cells[v.cmaxNo - 1];

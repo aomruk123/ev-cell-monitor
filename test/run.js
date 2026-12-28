@@ -151,50 +151,50 @@ for (const p of PROFILES) {
   assert.ok(tl.length === 18 && tl[5] === 23 && tl[2] === 21, 'จุดร้อนสุด 6 เย็นสุด 3 ตามที่รถแจ้ง');
   near(read('geely-ex2', '4B1D').sig.cmax([0x0d, 0x8c]), 3.468); near(read('geely-ex2', '4B22').sig.amp([0x13, 0x8b]), 0.3, 1e-6);
 
-  /* หัวอ่านที่ส่งต่อครั้งละ 4 เฟรม แบบต่างๆ ที่อาจเป็น */
+  // แบบไม่แสดงเลขกล่อง
+  const h0 = new Assembler('7EA', 0x4b, 0xed); h0.feed('023\r0:624BED3E3E3D\r1:3D3E3F3E3E3D3D\r2:3E3E3E3D3D3D3E\r3:3EFFFFFFFFFFFF\r4:FFFFFFFFFFFFFF\r5:FFAAAAAAAAAAAA');
+  assert.ok(h0.complete && h0.len === 35 && h0.bytes[8] === 0x3f);
+
+  /* หัวอ่านที่ตัดข้อความยาวเหลือ 5 เฟรม ปลดได้ด้วยวิธีเดียวตาม kind */
   class Cut extends SimTransport {
-    constructor(kind) { super(); Object.assign(this, { delay: 0, kind, fc: '300000', caf: true, q: [] }); }
-    async write(text) {
-      const c = text.trim().toUpperCase();
-      const wait = this.kind === 'stream' && this.t0 && (c === '0000000000000000');
-      const out = this.reply(c) + '\r\r>';
-      setTimeout(() => this.onData(out), wait ? 12 : 0);
-    }
+    constructor(kind) { super(); Object.assign(this, { delay: 0, kind, fc: '300000', on: {}, q: [] }); }
     reply(c) {
       if (c.startsWith('ATFCSD')) { this.fc = c.slice(6); return 'OK'; }
+      if (c === 'ATPB8101' && this.kind !== 'user') return '?';
+      if (c === 'ATSPB') { assert.strictEqual(this.kind, 'user'); this.user = true; return 'OK'; }
+      if (/^ATSP[0-9]/.test(c)) this.user = false;
       if (c === 'AT SH 7E2') { this.solo = true; return 'OK'; }
       if (/^ATSH/.test(c)) this.solo = false;
+      if (/^AT(AL|NL|H[01]|STFF|ST64)$/.test(c)) { this.on[c.slice(0, 3)] = c; return 'OK'; }
       if (c.startsWith('AT')) return super.reply(c);
-      if (c === '22F186') return this.solo && this.kind === 'block' ? '7EA0462F18601AAAAAA' : '7EF0462F18601AAAAAA\r7EA0462F18601AAAAAA';
-      if (c === '3004000000000000') return this.kind === 'block' && this.solo ? this.q.splice(0, 4).join('\r') || 'NO DATA' : 'NO DATA';
-      if (c === '0000000000000000') {
-        if (this.kind !== 'stream' || !this.t0) return 'NO DATA';
-        // รถส่งไปเรื่อยๆ ระหว่างที่หัวอ่านไม่ฟังหายไปหนึ่งเฟรม
-        this.q.shift(); return this.q.splice(0, 4).join('\r') || 'NO DATA';
-      }
+      const fcOk = this.solo && (this.kind === 'block' || (this.kind === 'user' && this.user));
+      if (c === '0100') return 'NO DATA';
+      if (c === '22F186') return fcOk ? '7EA0462F18601AAAAAA' : '7EF0462F18601AAAAAA\r7EA0462F18601AAAAAA';
+      if (c === '3004000000000000') return fcOk ? this.q.splice(0, 4).join('\r') || 'NO DATA' : 'NO DATA';
       this.rx = '7EA';
-      const l = super.reply(c).split('\r');
-      if (l.length < 6) return l.join('\r');
-      if (this.kind === 'gap' && this.fc === '30000A') return l.join('\r');
-      this.q = l.slice(5); this.t0 = this.fc === '30007F';
-      return l.slice(0, 5).join('\r');
+      const p = this.p; if (this.user) this.p = '6';
+      let l = super.reply(c).split('\r'); this.p = p;
+      const free = { plain: true, long: this.on.ATA === 'ATAL', nohead: this.on.ATH === 'ATH0', wait: this.on.ATS === 'ATSTFF', gap10: this.fc === '30000A' }[this.kind];
+      if (l.length > 5 && !free) { this.q = l.slice(5); l = l.slice(0, 5); }
+      if (this.on.ATH === 'ATH0') l = l.length < 2 ? [l[0].slice(5)] : [l[0].slice(4, 7), ...l.map((x, i) => (i % 16).toString(16) + ':' + x.slice(i ? 5 : 7))];
+      return l.join('\r');
     }
   }
-  for (const [kind, mode] of [['gap', 'gap10'], ['block', 'block'], ['stream', 'slow']]) {
-    const t2 = new Cut(kind), e = new Elm(t2, x => sent.push(x));
+  const tryKind = async kind => {
+    const t2 = new Cut(kind), e = new Elm(t2, x => sent.push(x)), b = P('geely-ex2').ecus.bms;
     await t2.open(x => e.onData(x), () => {}); await e.init();
-    const got = await e.readLong(P('geely-ex2').ecus.bms, '4BEC');
-    assert.strictEqual(e.longMode[1], mode, kind);
-    const cs = read('geely-ex2', '4BEC').cells(got.data);
-    // เทียบกับค่าจริงของรถจำลอง: เซลล์ 47 ต่ำสุดเสมอ ถ้าลำดับเลื่อนจะไม่ตรง
-    const seen = cs.slice(0, 104).map((v, i) => [v, i]).filter(x => x[0] > 1);
-    assert.strictEqual(got.complete, kind !== 'stream');
-    if (kind !== 'stream') assert.strictEqual(seen.length, 104); else assert.ok(seen.length > 70, 'ได้ ' + seen.length);
-    if (cs[46]) assert.strictEqual(seen.sort((a, b) => a[0] - b[0])[0][1], 46);
-    assert.strictEqual((await e.readDid(P('geely-ex2').ecus.bms, '4B35')).length, 2);
-  }
-  assert.ok(!sent.includes('22F190'), 'ต้องไม่อ่านเลขตัวถัง');
+    const got = await e.readLong(b, '4BEC');
+    const cs = read('geely-ex2', '4BEC').cells(got.data).filter(v => v > 1);
+    if (kind === 'none') { assert.ok(!got.complete && cs.length === 15); await e.readLong(b, '4BEC'); assert.ok(e.longGaveUp); } else {
+      assert.strictEqual(e.longMode.name, kind); assert.ok(got.complete); assert.strictEqual(cs.length, 104);
+      assert.strictEqual(cs.indexOf(Math.min(...cs)), 46, 'ลำดับเซลล์ต้องไม่เลื่อน');
+      assert.ok((await e.readLong(b, '4BED')).complete);
+    }
+    // อ่านค่าปกติต้องใช้ได้หลังเปลี่ยนวิธีไปมา
+    assert.strictEqual((await e.readDid(b, '4B35')).length, 2, kind);
+  };
+  await Promise.all(['plain', 'long', 'nohead', 'wait', 'gap10', 'block', 'user', 'none'].map(tryKind));
 
-  assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}F?$|3004000000000000$|0{16}$|วิธี )/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
+  assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}$|3004000000000000$|วิธี )/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
   console.log('ผ่านทั้งหมด');
 })().catch(e => { console.error(e); process.exit(1); });

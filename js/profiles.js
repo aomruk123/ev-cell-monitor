@@ -177,8 +177,8 @@
     {
       id: 'geely-ex2', name: 'Geely EX2', verified: 'sibling', ecus: ex2Ecus, reads: ex2Reads, probe: ['bms', '4B35'], scan: ['bms', '4B00', '4BFF'],
       auto: [0x4b, 0x11, 0x48, 0x49, 0xdf, 0x01, 0x10, 0x20, 0x22, 0x30, 0xb0, 0xd0, 0xdd, 0xee, 0xf1],
-      guess: ['soc', 'amp', 'kw', 'volt', 'tmax', 'tmin', 'odo', 'v12'],
-      note: 'แรงดันเซลล์ตรวจกับข้อมูลจากรถจริงแล้ว ส่วน SOC กระแส กำลังไฟ แรงดันแพ็ก อุณหภูมิ และเลขไมล์ ยังไม่ได้เทียบกับหน้าจอรถ',
+      guess: ['soc', 'amp', 'kw', 'volt', 'tmax', 'tmin', 'odo'],
+      note: 'แรงดันเซลล์และแบต 12V ตรวจกับข้อมูลจากรถจริงแล้ว ส่วน SOC กระแส กำลังไฟ แรงดันแพ็ก อุณหภูมิ และเลขไมล์ ยังไม่ได้เทียบกับหน้าจอรถ',
     },
     {
       id: 'xpeng-l03', name: 'XPeng L03', verified: 'sibling', ecus: xpengEcus, reads: xpengReads, probe: ['bms', '1109'], scan: ['bms', '1100', '11FF'],

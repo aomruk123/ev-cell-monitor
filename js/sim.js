@@ -70,7 +70,6 @@
       if (cmd.startsWith('ATSH')) this.sh = cmd.slice(4);
       if (cmd.startsWith('ATCRA')) { this.rx = cmd.slice(5); return 'OK'; }
       if (cmd.startsWith('AT')) return 'OK';
-      if (/^22[0-9A-F]{5}$/.test(cmd)) cmd = cmd.slice(0, 6);
       if (!/^22[0-9A-F]{4}$/.test(cmd)) return 'NO DATA';
       if (cmd === '22F186') {
         const rx = { '1DD01635': '1EC6AE80', '1DD01650': '1ECA0E80' }[this.cp + this.sh];

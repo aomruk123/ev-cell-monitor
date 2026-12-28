@@ -165,26 +165,38 @@
 
   /* ประกอบข้อความยาวทีละเฟรม ยอมให้บางเฟรมหายแล้วเว้นช่องไว้ ไม่เลื่อนตำแหน่ง */
   class Assembler {
-    constructor(rx, hi, lo) { Object.assign(this, { rx, hi, lo, len: 0, bytes: [], n: 0, last: 0 }); }
+    constructor(rx, hi, lo) { Object.assign(this, { rx, hi, lo, len: 0, want: 0, bytes: [], n: 0 }); }
     feed(text) {
       let fresh = 0;
       for (const raw of text.split(/[\r\n]+/)) {
         const line = raw.replace(/\s/g, '').toUpperCase();
+        // แบบไม่แสดงเลขกล่อง (ATH0): บรรทัดความยาว 3 หลัก แล้วตามด้วย 0:.... 1:....
+        if (/^0[0-9A-F]{2}$|^[1-9A-F][0-9A-F]{2}$/.test(line)) { this.want = parseInt(line, 16); continue; }
+        const part = line.match(/^([0-9A-F]):((?:[0-9A-F]{2})+)$/);
+        if (part) {
+          const p = part[2].match(/../g).map(h => parseInt(h, 16)), k = parseInt(part[1], 16);
+          if (!this.len) {
+            if (k !== 0 || !this.want || p[0] !== 0x62 || p[1] !== this.hi || p[2] !== this.lo) continue;
+            this.len = this.want; this.put(0, p.slice(0, 6)); fresh++;
+          } else fresh += this.next(k, p);
+          continue;
+        }
         if (!/^[0-9A-F]+$/.test(line) || !line.startsWith(this.rx)) continue;
         const b = (line.slice(this.rx.length).match(/../g) || []).map(h => parseInt(h, 16));
         const kind = b[0] >> 4;
         if (kind === 0 && b[1] === 0x62 && b[2] === this.hi && b[3] === this.lo) { this.len = b[0]; this.put(0, b.slice(1)); fresh++; }
         else if (kind === 1 && b[2] === 0x62 && b[3] === this.hi && b[4] === this.lo) { this.len = ((b[0] & 15) << 8) | b[1]; this.put(0, b.slice(2)); fresh++; }
-        else if (kind === 2 && this.len) {
-          // เลขเฟรมวน 0-15: ใช้เลขถัดไปที่ตรงกัน จึงถูกต้องตราบใดที่หายไม่ถึง 16 เฟรมติดกัน
-          let n = this.n + 1;
-          while ((n & 15) !== (b[0] & 15)) n++;
-          if (6 + 7 * (n - 1) >= this.len) continue;
-          this.n = n; this.put(6 + 7 * (n - 1), b.slice(1)); fresh++;
-        }
+        else if (kind === 2 && this.len) fresh += this.next(b[0] & 15, b.slice(1));
       }
-      if (fresh) this.last = Date.now();
       return fresh;
+    }
+    // เลขเฟรมวน 0-15: ใช้เลขถัดไปที่ตรงกัน จึงถูกต้องตราบใดที่หายไม่ถึง 16 เฟรมติดกัน
+    next(k, data) {
+      let n = this.n + 1;
+      while ((n & 15) !== k) n++;
+      if (6 + 7 * (n - 1) >= this.len) return 0;
+      this.n = n; this.put(6 + 7 * (n - 1), data);
+      return 1;
     }
     put(at, list) { list.forEach((x, i) => { if (at + i < this.len) this.bytes[at + i] = x; }); }
     get ended() { return this.len > 0 && 6 + 7 * this.n >= this.len; }
@@ -192,9 +204,20 @@
     get complete() { return this.len > 0 && this.got === this.len; }
   }
 
-  // วิธีขอข้อความยาว เรียงจากเร็วไปช้า: [ค่า flow control, ชื่อ]
+  /* วิธีขอข้อความยาว เรียงตามโอกาสได้ผลและความเร็ว
+     หัวอ่านใน log จริง (ELM327 v1.5 ราคาถูก) ไม่สนใจ ATSH และ ATFCSD และส่งต่อแค่ 4 เฟรมหลังเฟรมแรก
+     must = ถ้าหัวอ่านไม่รู้จักคำสั่งนี้ห้ามลองต่อ เพราะจะส่งด้วยความเร็วผิด */
   const LONG_MODES = [
-    ['300000', 'plain'], ['30000A', 'gap10'], ['300032', 'gap50'], ['300400', 'block'], ['30007F', 'slow'], ['300000', 'count'],
+    { name: 'plain' },
+    { name: 'long', pre: ['ATAL', 'ATFCSM0'] },
+    { name: 'nohead', pre: ['ATAL', 'ATFCSM0', 'ATH0'], post: ['ATH1'] },
+    { name: 'wait', pre: ['ATAL', 'ATFCSM0', 'ATAT0', 'ATSTFF'], post: ['ATAT1', 'ATST64'] },
+    { name: 'nohead-wait', pre: ['ATAL', 'ATFCSM0', 'ATH0', 'ATAT0', 'ATSTFF'], post: ['ATH1', 'ATAT1', 'ATST64'] },
+    { name: 'gap10', fc: '30000A' },
+    { name: 'gap50', fc: '300032', pre: ['ATAT0'], post: ['ATAT1'] },
+    { name: 'block', fc: '300400', block: true },
+    { name: 'user', must: ['ATPB8101', 'ATSPB'], fc: '300400', block: true, reset: true },
+    { name: 'fresh', pre: ['ATD', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAL', 'ATSP6', '0100'], post: ['ATH1', 'ATAT1', 'ATST64'], reset: true },
   ];
 
   class Elm {
@@ -212,6 +235,7 @@
       this.longMode = null;
       this.tunes = 0;
     }
+    get longGaveUp() { return this.tunes >= 2; }
     onData(text) {
       this.buf += text;
       if (this.waiter && this.buf.includes('>')) {
@@ -321,55 +345,58 @@
        คืน { data, complete } โดย data อาจมีช่องว่าง (undefined) ตรงเฟรมที่หาย */
     async readLong(ecu, did) {
       if (!/^[0-9A-F]{4}$/.test(did)) throw new ObdError('BAD_DID', 'รหัสต้องเป็นเลขฐานสิบหก 4 หลัก');
+      // ขาดไบต์ท้ายไบต์เดียวถือว่าพอ (เป็นช่องว่างท้ายข้อความ)
+      const enough = a => a.len > 0 && a.got >= a.len - 1;
       let best = null;
       if (this.longMode) best = await this._long(ecu, did, this.longMode);
-      if (!best || (!best.complete && this.longMode[1] !== 'slow' && this.tunes < 3)) {
+      if ((!best || !enough(best)) && this.tunes < 2) {
         this.tunes++;
+        let silent = 0;
         for (const mode of LONG_MODES) {
           const a = await this._long(ecu, did, mode);
-          this.log('วิธี ' + mode[1], `${did} ได้ ${a.got} จาก ${a.len} ไบต์`);
+          if (!a) continue;
+          this.log('วิธี ' + mode.name, `${did} ได้ ${a.got} จาก ${a.len} ไบต์`);
           if (!best || a.got > best.got) { best = a; if (a.got) this.longMode = mode; }
-          if (a.complete) break;
-          if (!a.len && mode[1] === 'gap10') break; // รถไม่ตอบรหัสนี้เลย
+          if (enough(a)) break;
+          if (!best.len && ++silent >= 3) break; // รถไม่ตอบรหัสนี้เลย
         }
       }
-      if (best.got <= 3) throw new ObdError('NO_DATA', 'รถไม่ตอบรหัสนี้');
+      if (!best || best.got <= 3) throw new ObdError('NO_DATA', 'รถไม่ตอบรหัสนี้');
       return { data: Array.from(best.bytes).slice(3), complete: best.complete };
     }
-    async _long(ecu, did, [fc, mode]) {
+    async _long(ecu, did, mode) {
       const a = new Assembler(ecu.rx, parseInt(did.slice(0, 2), 16), parseInt(did.slice(2), 16));
       const ask = async (c, t = 6000) => { try { return await this.cmd(c, t); } catch (e) { if (e.code !== 'TIMEOUT') throw e; return ''; } };
       await this.setEcu(ecu);
-      if (mode === 'block') await this._isolate(ecu);
-      const slow = mode === 'slow' || mode === 'gap50';
-      if (slow) await ask('ATAT0');
-      await ask('ATFCSD' + fc);
-      a.feed(await ask('22' + did + (mode === 'count' ? 'F' : '')));
-      if (a.len && !a.ended && (mode === 'block' || mode === 'slow')) {
-        await ask('ATCAF0');
-        for (let i = 0; i < 80 && !a.ended; i++) {
-          // block: ขออีก 4 เฟรม, slow: ส่งเฟรมว่างที่ไม่มีความหมาย เพื่อให้หัวอ่านกลับมาฟังเฟรมที่รถยังทยอยส่ง
-          const fresh = a.feed(await ask(mode === 'block' ? '3004000000000000' : '0000000000000000', 3000));
-          if (!fresh && (mode === 'block' || Date.now() - a.last > 1500)) break;
+      try {
+        for (const c of mode.must || []) if (!/OK/.test(await ask(c))) return null;
+        for (const c of mode.pre || []) await ask(c, c === '0100' ? 15000 : 6000);
+        if (mode.block) await this._isolate(ecu);
+        if (mode.fc) await ask('ATFCSD' + mode.fc);
+        a.feed(await ask('22' + did));
+        if (mode.block && a.len && !a.ended) {
+          await ask('ATCAF0');
+          // ขออีกครั้งละ 4 เฟรมจนครบ
+          for (let i = 0; i < 80 && !a.ended; i++) if (!a.feed(await ask('3004000000000000', 3000))) break;
+          await ask('ATCAF1');
         }
-        await ask('ATCAF1');
+      } finally {
+        for (const c of mode.post || []) await ask(c);
+        if (mode.fc) await ask('ATFCSD300000');
+        if (mode.pre || mode.block || mode.reset) this.ecuKey = null;
+        if (mode.reset) this.proto = null;
       }
-      await ask('ATFCSD300000');
-      if (slow) await ask('ATAT1');
-      if (mode === 'block') this.ecuKey = null;
       return a;
     }
     /* หาแบบเขียน ATSH ที่ทำให้คำขอไปถึงกล่องเดียวจริง */
     async _isolate(ecu) {
       if (ecu.bits !== 11) return;
       const h = ecu.tx, forms = ['ATSH' + h, 'AT SH ' + h, 'ATSH000' + h, `AT SH 00 0${h[0]} ${h.slice(1)}`];
-      for (const f of this.header !== undefined ? [forms[this.header]] : forms) {
+      for (const f of forms) {
         await this.cmd(f);
-        if (this.header !== undefined) return;
         const ids = new Set(parseResponse(await this.cmd('22F186', 6000), 11).messages.map(m => m.id));
-        if (ids.size === 1 && ids.has(ecu.rx)) { this.header = forms.indexOf(f); return; }
+        if (ids.size === 1 && ids.has(ecu.rx)) return;
       }
-      this.header = 0;
       await this.cmd(forms[0]);
     }
     /* อ่านค่าหนึ่งรายการ คืนอาร์เรย์ไบต์หลัง DID */
