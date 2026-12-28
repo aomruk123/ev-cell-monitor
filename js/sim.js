@@ -35,9 +35,13 @@
       const vcu = {
         '0104': () => be(c.speed * 100, 2), '0327': () => [(47 + 40) * 2], '0328': () => [(31 + 40) * 2], '0325': () => [(52 + 40) * 2], '0102': () => be(1382, 2), '0101': () => be(8421, 3),
       };
-      // EX2 จำลอง: รหัสรายเซลล์ 4B53 สมมติขึ้นเพื่อลองเครื่องมือสแกน
+      // EX2 จำลอง: โครงข้อมูลเหมือนรถจริง 127 ช่อง ใช้ 104 เซลล์ของรถจำลอง
       const ex2 = {
-        '4B35': () => be(c.soc * 10, 2), '4B1E': () => [c.cells.indexOf(c.max) + 1], '4B20': () => [c.cells.indexOf(c.min) + 1], '4B53': () => c.cells.flatMap(v => be(v * 1000, 2)),
+        '4B35': () => be(c.soc * 10, 2), '4B1E': () => [c.cells.indexOf(c.max) + 1], '4B20': () => [c.cells.indexOf(c.min) + 1], 
+        '4B07': () => [104], '4B1D': () => be(c.max * 1000, 2), '4B1F': () => be(c.min * 1000, 2), '4B21': () => be(c.volt * 10, 2), '4B22': () => be((c.amp + 500) * 10, 2),
+        '4B23': () => [Math.round(c.tmax) + 40], '4B25': () => [Math.round(c.tmin) + 40], '4BC1': () => be(c.volt * 10, 2), DF00: () => [138], DF04: () => be(8421, 3),
+        '4BEC': () => [...c.cells.flatMap(v => be(v * 1000, 2)), ...Array(46).fill(0)],
+        '4BED': () => Array.from({ length: 32 }, (_, i) => (i < 18 ? Math.round(c.tmin + (i % 6) * 0.45) + 40 : 255)),
       };
       const obc = { EE1F: () => [38 + 40], EE07: () => [41 + 40] };
       const map = { '1EC6AE80': geely, '1ECA0E80': obc, 784: xpeng, '7E8': vcu, '7EA': ex2, '7EC': {}, '7EF': {}, '7EE': {} }[rx];
@@ -66,6 +70,7 @@
       if (cmd.startsWith('ATSH')) this.sh = cmd.slice(4);
       if (cmd.startsWith('ATCRA')) { this.rx = cmd.slice(5); return 'OK'; }
       if (cmd.startsWith('AT')) return 'OK';
+      if (/^22[0-9A-F]{5}$/.test(cmd)) cmd = cmd.slice(0, 6);
       if (!/^22[0-9A-F]{4}$/.test(cmd)) return 'NO DATA';
       if (cmd === '22F186') {
         const rx = { '1DD01635': '1EC6AE80', '1DD01650': '1ECA0E80' }[this.cp + this.sh];

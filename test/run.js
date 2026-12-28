@@ -1,6 +1,6 @@
 // node test/run.js
 const assert = require('assert');
-const { Elm, parseResponse } = require('../js/elm.js');
+const { Elm, Assembler, parseResponse } = require('../js/elm.js');
 const { PROFILES, METRICS, guessCells } = require('../js/profiles.js');
 const { SimTransport } = require('../js/sim.js');
 const { diagnose, verdict, explore } = require('../js/diag.js');
@@ -51,12 +51,13 @@ for (const p of PROFILES) {
   await elm.init();
   for (const id of ['geely-ex2', 'geely-ex5', 'xpeng-l03']) {
     for (const r of P(id).reads) {
-      const d = await elm.readDid(P(id).ecus[r.ecu], r.did);
+      const d = r.long ? (await elm.readLong(P(id).ecus[r.ecu], r.did)).data : await elm.readDid(P(id).ecus[r.ecu], r.did);
       for (const [k, f] of Object.entries(r.sig || {})) {
         const v = f(d), [, , , lo, hi] = METRICS[k];
         assert.ok(v >= lo && v <= hi, `${id} ${k}=${v}`);
       }
-      if (r.cells) assert.strictEqual(r.cells(d).length, 104);
+      if (r.cells) assert.strictEqual(r.cells(d).filter(x => x > 1).length, 104);
+      if (r.temps && id === 'geely-ex2') assert.strictEqual(r.temps(d).length, 18);
     }
   }
   await assert.rejects(elm.readDid(P('xpeng-l03').ecus.bms, '11FE'), e => e.code === 'NRC');
@@ -123,6 +124,7 @@ for (const p of PROFILES) {
       if (c === '22F187') return '7EF100D62F187363630\r7EC100D62F187363630\r7EA100D62F187363630' + (this.fc === '7E7' ? '\r7EF2138333830353234' : '');
       this.rx = '7EA';
       const r = super.reply(c);
+      if (r.includes('\r') && !this.full) return r.split('\r').slice(0, 5).join('\r');
       if (/7F22/.test(r)) return 'NO DATA';
       return r.includes('\r') && this.fc !== '7E2' ? r.split('\r')[0] : r;
     }
@@ -133,11 +135,66 @@ for (const p of PROFILES) {
   assert.deepStrictEqual(r.ecus.map(x => x.tx + x.rx).sort(), ['7E27EA', '7E47EC', '7E77EF']);
   assert.ok(r.shared && verdict(r)[0].includes('3 กล่อง'));
   const hits = await explore(ex, ['7EA', '7EC', '7EF', '7EE'], [0x4b], () => {}, () => false, () => {});
-  assert.deepStrictEqual(hits.map(h => h.rx + h.did).sort(), ['7EA4B1E', '7EA4B20', '7EA4B35', '7EA4B53']);
-  const long = hits.find(h => h.did === '4B53');
-  assert.deepStrictEqual(guessCells(long.d), { fmt: 'u16mv', offset: 0, count: 104 }); assert.strictEqual(long.d2.length, 208);
+  assert.ok(['4B1E', '4B20', '4B35', '4BC1'].every(d => hits.some(h => h.rx === '7EA' && h.did === d)));
+  assert.ok(!hits.some(h => h.did === '4BEC'), 'ชุดที่ไม่ครบต้องไม่ถูกเก็บเป็นชุดเต็ม');
+
+  // ข้อความจริงจาก EX2 คันของผู้ใช้
+  const raw = '7EA1101624BEC0D340D\r7EA21330D160D340D32\r7EA220D330D220D210D\r7EA23280D2D0D2D0D2F\r7EA240D150D370D1E0D';
+  const as = new Assembler('7EA', 0x4b, 0xec); as.feed(raw);
+  const cells = read('geely-ex2', '4BEC').cells(Array.from(as.bytes).slice(3));
+  assert.deepStrictEqual(cells.slice(0, 15), [3.38, 3.379, 3.35, 3.38, 3.378, 3.379, 3.362, 3.361, 3.368, 3.373, 3.373, 3.375, 3.349, 3.383, 3.358]);
+  assert.ok(cells[15] === undefined && !as.complete && as.len === 257);
+  as.feed('7EA260D010D020D030D'); // เฟรม 25 หาย: ช่องต้องไม่เลื่อน
+  const b25 = Array.from(as.bytes).slice(3); assert.strictEqual(b25[3 + 7 * 4], undefined); assert.strictEqual(b25[3 + 7 * 5], 0x0d);
+  const tb = new Assembler('7EA', 0x4b, 0xed); tb.feed('7EA1023624BED3E3E3D\r7EA213D3E3F3E3E3D3D\r7EA223E3E3E3D3D3D3E\r7EA233EFFFFFFFFFFFF\r7EA24FFFFFFFFFFFFFF');
+  const tl = read('geely-ex2', '4BED').temps(Array.from(tb.bytes).slice(3));
+  assert.ok(tl.length === 18 && tl[5] === 23 && tl[2] === 21, 'จุดร้อนสุด 6 เย็นสุด 3 ตามที่รถแจ้ง');
+  near(read('geely-ex2', '4B1D').sig.cmax([0x0d, 0x8c]), 3.468); near(read('geely-ex2', '4B22').sig.amp([0x13, 0x8b]), 0.3, 1e-6);
+
+  /* หัวอ่านที่ส่งต่อครั้งละ 4 เฟรม แบบต่างๆ ที่อาจเป็น */
+  class Cut extends SimTransport {
+    constructor(kind) { super(); Object.assign(this, { delay: 0, kind, fc: '300000', caf: true, q: [] }); }
+    async write(text) {
+      const c = text.trim().toUpperCase();
+      const wait = this.kind === 'stream' && this.t0 && (c === '0000000000000000');
+      const out = this.reply(c) + '\r\r>';
+      setTimeout(() => this.onData(out), wait ? 12 : 0);
+    }
+    reply(c) {
+      if (c.startsWith('ATFCSD')) { this.fc = c.slice(6); return 'OK'; }
+      if (c === 'AT SH 7E2') { this.solo = true; return 'OK'; }
+      if (/^ATSH/.test(c)) this.solo = false;
+      if (c.startsWith('AT')) return super.reply(c);
+      if (c === '22F186') return this.solo && this.kind === 'block' ? '7EA0462F18601AAAAAA' : '7EF0462F18601AAAAAA\r7EA0462F18601AAAAAA';
+      if (c === '3004000000000000') return this.kind === 'block' && this.solo ? this.q.splice(0, 4).join('\r') || 'NO DATA' : 'NO DATA';
+      if (c === '0000000000000000') {
+        if (this.kind !== 'stream' || !this.t0) return 'NO DATA';
+        // รถส่งไปเรื่อยๆ ระหว่างที่หัวอ่านไม่ฟังหายไปหนึ่งเฟรม
+        this.q.shift(); return this.q.splice(0, 4).join('\r') || 'NO DATA';
+      }
+      this.rx = '7EA';
+      const l = super.reply(c).split('\r');
+      if (l.length < 6) return l.join('\r');
+      if (this.kind === 'gap' && this.fc === '30000A') return l.join('\r');
+      this.q = l.slice(5); this.t0 = this.fc === '30007F';
+      return l.slice(0, 5).join('\r');
+    }
+  }
+  for (const [kind, mode] of [['gap', 'gap10'], ['block', 'block'], ['stream', 'slow']]) {
+    const t2 = new Cut(kind), e = new Elm(t2, x => sent.push(x));
+    await t2.open(x => e.onData(x), () => {}); await e.init();
+    const got = await e.readLong(P('geely-ex2').ecus.bms, '4BEC');
+    assert.strictEqual(e.longMode[1], mode, kind);
+    const cs = read('geely-ex2', '4BEC').cells(got.data);
+    // เทียบกับค่าจริงของรถจำลอง: เซลล์ 47 ต่ำสุดเสมอ ถ้าลำดับเลื่อนจะไม่ตรง
+    const seen = cs.slice(0, 104).map((v, i) => [v, i]).filter(x => x[0] > 1);
+    assert.strictEqual(got.complete, kind !== 'stream');
+    if (kind !== 'stream') assert.strictEqual(seen.length, 104); else assert.ok(seen.length > 70, 'ได้ ' + seen.length);
+    if (cs[46]) assert.strictEqual(seen.sort((a, b) => a[0] - b[0])[0][1], 46);
+    assert.strictEqual((await e.readDid(P('geely-ex2').ecus.bms, '4B35')).length, 2);
+  }
   assert.ok(!sent.includes('22F190'), 'ต้องไม่อ่านเลขตัวถัง');
 
-  assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}$)/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
+  assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}F?$|3004000000000000$|0{16}$|วิธี )/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
   console.log('ผ่านทั้งหมด');
 })().catch(e => { console.error(e); process.exit(1); });

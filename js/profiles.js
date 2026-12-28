@@ -28,6 +28,7 @@
     cmaxNo: ['เซลล์ที่แรงดันสูงสุด', '', 0, 0, 500],
     cminNo: ['เซลล์ที่แรงดันต่ำสุด', '', 0, 0, 500],
     delta: ['ส่วนต่างเซลล์', 'mV', 0, 0, 3000],
+    cellCount: ['จำนวนเซลล์', '', 0, 1, 400],
     cellSum: ['ผลรวมแรงดันเซลล์', 'V', 1, 100, 1000],
     energy: ['พลังงานคงเหลือ', 'kWh', 1, 0, 250],
     chgLimit: ['กำลังชาร์จที่รับได้', 'kW', 1, 0, 1000],
@@ -71,18 +72,30 @@
     { ecu: 'obc', did: 'EE07', every: 30, sig: { dcdcT: d => lin(u8(d), 1, -40) } },
   ];
 
-  // EX2: log จากรถจริงยืนยันว่าตอบแบบ 11 บิต จาก 7EA 7EC 7EF (28 ธ.ค. 2026)
-  // รหัสยืมจาก BMS ของ Geometry C ซึ่งตอบจาก 7EA เหมือนกัน ยังไม่ยืนยันกับ EX2
+  // EX2: จาก log และผลสแกนรถจริง 28 ธ.ค. 2026 ตอบแบบ 11 บิต จาก 7EA 7EC 7EF
+  // เซลล์และหมายเลขจุดอุณหภูมิตรวจไขว้กันได้ในข้อมูลชุดเดียวกัน ส่วนค่าใน guess ยังไม่ได้เทียบกับหน้าจอรถ
   const ex2Ecus = {
-    bms: { label: 'กล่อง 7EA (น่าจะเป็นแบต)', bits: 11, tx: '7E2', rx: '7EA' },
+    bms: { label: 'แบต (BMS)', bits: 11, tx: '7E2', rx: '7EA' },
     e4: { label: 'กล่อง 7EC', bits: 11, tx: '7E4', rx: '7EC' },
     e7: { label: 'กล่อง 7EF', bits: 11, tx: '7E7', rx: '7EF' },
     e6: { label: 'กล่อง 7EE', bits: 11, tx: '7E6', rx: '7EE' },
   };
   const ex2Reads = [
     { ecu: 'bms', did: '4B35', every: 2, sig: { soc: d => lin(u16(d), 0.1) } },
-    { ecu: 'bms', did: '4B1E', every: 4, sig: { cmaxNo: d => u8(d) } },
-    { ecu: 'bms', did: '4B20', every: 4, sig: { cminNo: d => u8(d) } },
+    { ecu: 'bms', did: '4B07', every: 60, sig: { cellCount: d => u8(d) } },
+    { ecu: 'bms', did: '4B22', every: 1, sig: { amp: d => lin(u16(d), 0.1, -500) } },
+    { ecu: 'bms', did: '4B21', every: 1, sig: { volt: d => lin(u16(d), 0.1) } },
+    { ecu: 'bms', did: '4B1D', every: 2, sig: { cmax: d => lin(u16(d), 0.001) } },
+    { ecu: 'bms', did: '4B1E', every: 2, sig: { cmaxNo: d => u8(d) } },
+    { ecu: 'bms', did: '4B1F', every: 2, sig: { cmin: d => lin(u16(d), 0.001) } },
+    { ecu: 'bms', did: '4B20', every: 2, sig: { cminNo: d => u8(d) } },
+    { ecu: 'bms', did: '4BEC', every: 6, long: true, cells: d => Array.from({ length: Math.ceil(d.length / 2) }, (_, i) => (d[i * 2] === undefined || d[i * 2 + 1] === undefined ? undefined : (d[i * 2] * 256 + d[i * 2 + 1]) / 1000)) },
+    { ecu: 'bms', did: '4B23', every: 6, sig: { tmax: d => lin(u8(d), 1, -40) } },
+    { ecu: 'bms', did: '4B25', every: 6, sig: { tmin: d => lin(u8(d), 1, -40) } },
+    { ecu: 'bms', did: '4BED', every: 15, long: true, temps: d => { const end = Array.from(d).findIndex(b => b === undefined || b === 255); return d.slice(0, end < 0 ? d.length : end).map(b => b - 40); } },
+    { ecu: 'bms', did: '4BC1', every: 8, sig: { cellSum: d => lin(u16(d), 0.1) } },
+    { ecu: 'bms', did: 'DF00', every: 20, sig: { v12: d => lin(u8(d), 0.1) } },
+    { ecu: 'bms', did: 'DF04', every: 60, sig: { odo: d => u24(d) } },
   ];
 
   const xpengEcus = {
@@ -164,8 +177,8 @@
     {
       id: 'geely-ex2', name: 'Geely EX2', verified: 'sibling', ecus: ex2Ecus, reads: ex2Reads, probe: ['bms', '4B35'], scan: ['bms', '4B00', '4BFF'],
       auto: [0x4b, 0x11, 0x48, 0x49, 0xdf, 0x01, 0x10, 0x20, 0x22, 0x30, 0xb0, 0xd0, 0xdd, 0xee, 0xf1],
-      note: 'รู้แล้วว่า EX2 คุยผ่านหัวอ่านแบบไหน แต่ยังไม่รู้รหัสของแต่ละค่า ค่าที่ขึ้นใช้สูตรของ Geometry C จึงอาจผิด ให้เทียบ SOC กับหน้าจอรถก่อน',
-      cellNote: 'ยังไม่รู้รหัสแรงดันเซลล์ของ EX2',
+      guess: ['soc', 'amp', 'kw', 'volt', 'tmax', 'tmin', 'odo', 'v12'],
+      note: 'แรงดันเซลล์ตรวจกับข้อมูลจากรถจริงแล้ว ส่วน SOC กระแส กำลังไฟ แรงดันแพ็ก อุณหภูมิ และเลขไมล์ ยังไม่ได้เทียบกับหน้าจอรถ',
     },
     {
       id: 'xpeng-l03', name: 'XPeng L03', verified: 'sibling', ecus: xpengEcus, reads: xpengReads, probe: ['bms', '1109'], scan: ['bms', '1100', '11FF'],

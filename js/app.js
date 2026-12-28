@@ -96,9 +96,11 @@
     let good = false;
     for (const [k, f] of Object.entries(r.sig || {})) good = put(k, f(d)) || good;
     if (r.cells) {
-      const list = r.cells(d);
-      if (list.length && list.every(okCell)) {
-        list.forEach((v, i) => { S.cells[(r.at || 0) + i] = v; });
+      let list = r.cells(d);
+      // ข้อความยาวอาจมีเฟรมหาย ใช้เฉพาะช่องที่ได้มาและไม่เกินจำนวนเซลล์จริง
+      if (r.long) list = list.slice(0, S.v.cellCount).map(v => (okCell(v) ? v : undefined));
+      if (list.length && (r.long ? list.some(okCell) : list.every(okCell))) {
+        list.forEach((v, i) => { if (v !== undefined) S.cells[(r.at || 0) + i] = v; });
         S.step = r.step || 1;
         good = true;
       }
@@ -142,13 +144,14 @@
           const key = r.ecu + r.did;
           const rec = S.reads[key] || (S.reads[key] = { r, fails: 0, ok: false, error: '' });
           // รหัสที่ล้มเหลวซ้ำจะถูกลองใหม่นานๆ ครั้ง ไม่ให้ถ่วงค่าที่ใช้ได้
-          const every = rec.fails >= 2 ? Math.max(40, r.every) : r.every;
+          const slow = r.long && elm.longMode && elm.longMode[1] === 'slow' ? 4 : 1;
+          const every = rec.fails >= 2 ? Math.max(40, r.every) : r.every * slow;
           if (round % every !== 0 && !(rec.fails === 1)) continue;
           while (busy && id === session) await sleep(150);
           if (id !== session || state !== 'on') return;
           asked++;
           try {
-            const d = await elm.readDid(car.ecus[r.ecu], r.did);
+            const d = r.long ? (await elm.readLong(car.ecus[r.ecu], r.did)).data : await elm.readDid(car.ecus[r.ecu], r.did);
             if (id !== session) return;
             rec.last = d;
             rec.ok = apply(r, d);
@@ -214,6 +217,7 @@
     // ความละเอียด 20 mV ต่อขั้นแยกความต่างเล็กๆ ไม่ได้
     if (!S.direct.cmax && S.step >= 20 && d <= 40) return status('good', 'ไม่พบเซลล์ผิดปกติ');
     if (d <= 50) return status('good', 'เซลล์สมดุลดี');
+    if (S.v.soc >= 95 || S.v.soc <= 10) return status('warn', 'วัดใหม่ที่ SOC 30–80%');
     if (d <= 120) return status('warn', 'เริ่มต่างกัน');
     return status('crit', 'ต่างกันมาก');
   }
@@ -277,13 +281,14 @@
       <p class="note">แอพอ่านค่าอย่างเดียว ไม่เขียนหรือสั่งงานรถ ถอดหัวอ่านออกเมื่อเลิกใช้ เพื่อไม่ให้แบต 12V หมด</p>`;
   }
 
+  const guess = k => (car.guess || []).includes(k);
   function renderMain() {
     const v = S.v;
     $('soc').textContent = fmt('soc', v.soc);
     $('socbar').style.width = Math.min(100, v.soc || 0) + '%';
     $('energy').textContent = v.energy !== undefined ? `เหลือ ${fmt('energy', v.energy)} kWh` : '';
     $('kw').textContent = v.kw === undefined ? '–' : fmt('kw', Math.abs(v.kw));
-    $('flow').textContent = v.kw === undefined ? '' : v.kw > 0.3 ? 'แบตกำลังจ่ายไฟ' : v.kw < -0.3 ? 'ไฟกำลังเข้าแบต' : 'แทบไม่ใช้ไฟ';
+    $('flow').textContent = v.kw === undefined ? '' : guess('amp') ? 'ค่านี้ยังไม่ยืนยัน' : v.kw > 0.3 ? 'แบตกำลังจ่ายไฟ' : v.kw < -0.3 ? 'ไฟกำลังเข้าแบต' : 'แทบไม่ใช้ไฟ';
     $('volt').textContent = v.volt === undefined ? '' : fmt('volt', v.volt) + ' V';
     $('amp').textContent = v.amp === undefined ? '' : fmt('amp', Math.abs(v.amp)) + ' A';
     const no = k => (v[k] !== undefined ? 'เซลล์ที่ ' + v[k] : cellNo(k));
@@ -294,7 +299,7 @@
     $('tempcard').innerHTML = `<header><h2>อุณหภูมิแบต</h2>${tempStatus()}</header>` + (temps.length ? trio(temps) : `<p class="note">${esc(pending(['tmax', 'tavg', 'tmin']))}</p>`);
     const shown = ['soc', 'kw', 'volt', 'amp', 'energy', 'cmax', 'cmin', 'cmaxNo', 'cminNo', 'delta', 'tmax', 'tavg', 'tmin'];
     $('more').innerHTML = Object.keys(METRICS).filter(k => !shown.includes(k) && v[k] !== undefined)
-      .map(k => `<div><dt>${METRICS[k][0]}</dt><dd>${fmt(k, v[k])} ${METRICS[k][1]}</dd></div>`).join('');
+      .map(k => `<div><dt>${METRICS[k][0]}${guess(k) ? ' (ยังไม่ยืนยัน)' : ''}</dt><dd>${fmt(k, v[k])} ${METRICS[k][1]}</dd></div>`).join('');
     $('carnote').textContent = car.note || '';
   }
   function cellNo(k) {
@@ -321,11 +326,14 @@
     store.set('cellview', cellView);
     renderCells();
   });
+  // ใช้หมายเลขที่รถแจ้งก่อน เพราะรายการอาจยังมาไม่ครบ
+  const isTop = (i, x, hi) => (S.v.cmaxNo ? i + 1 === S.v.cmaxNo : x === hi);
+  const isLow = (i, x, lo) => (S.v.cminNo ? i + 1 === S.v.cminNo : x === lo);
   function cellRows(list, avg, scale, hi, lo, mark) {
     const rows = cellView === 'low' ? [...list].sort((a, b) => a[1] - b[1] || a[0] - b[0]) : list;
     return `<ol class="celllist">${rows.map(([i, x]) => {
       const mv = Math.round((x - avg) * 1000), w = mv ? Math.min(50, Math.abs(x - avg) / scale * 50) : 0;
-      const tag = mark && x === hi ? '<em>สูงสุด</em>' : mark && x === lo ? '<em>ต่ำสุด</em>' : '';
+      const tag = mark && isTop(i, x, hi) ? '<em>สูงสุด</em>' : mark && isLow(i, x, lo) ? '<em>ต่ำสุด</em>' : '';
       return `<li><span>${i + 1}${tag}</span><span class="dev"><i class="${x > avg ? 'up' : 'down'}" style="width:${w.toFixed(1)}%"></i></span><b>${x.toFixed(S.step >= 20 ? 2 : 3)} V</b><small>${mv > 0 ? '+' : mv < 0 ? '−' : ''}${Math.abs(mv)} mV</small></li>`;
     }).join('')}</ol>`;
   }
@@ -339,6 +347,14 @@
         + '<p class="note">เกณฑ์ที่ใช้: ต่างกันไม่เกิน 50 mV ถือว่าดี เกิน 120 mV ควรให้ศูนย์ตรวจ เป็นเกณฑ์คร่าวๆ แบต LFP จะต่างกันมากขึ้นเองเมื่อใกล้เต็มหรือใกล้หมด และตอนเร่งแรง ให้ดูตอนจอดนิ่งที่ 30–80%</p>'
       : '<h2>แรงดันเซลล์</h2>';
     $('cellhead').innerHTML = head;
+    if (list.length && v.cellCount && list.length < v.cellCount) {
+      const miss = [];
+      for (let i = 0; i < v.cellCount; i++) if (S.cells[i] === undefined) { const m = miss[miss.length - 1]; if (m && m[1] === i) m[1] = i + 1; else miss.push([i + 1, i + 1]); }
+      $('cellhead').innerHTML += `<p>${ICON.warn.replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px"')} ได้มา ${list.length} จาก ${v.cellCount} เซลล์ ยังขาดเซลล์ที่ ${miss.map(m => (m[0] === m[1] ? m[0] : `${m[0]}–${m[1]}`)).join(', ')} เพราะหัวอ่านส่งข้อมูลมาไม่ครบ แอพกำลังลองอ่านเพิ่ม</p>`;
+    }
+    // เซลล์สูงสุดที่รถแจ้งต้องตรงกับช่องเดียวกันในรายการ ถ้าไม่ตรงแปลว่าลำดับอาจเพี้ยน
+    const top = v.cmaxNo && S.cells[v.cmaxNo - 1];
+    if (car.id === 'geely-ex2' && top && v.cmax && Math.abs(top - v.cmax) > 0.03) $('cellhead').innerHTML += '<p class="note">เซลล์สูงสุดที่รถแจ้งไม่ตรงกับรายการด้านล่าง หมายเลขเซลล์อาจคลาดเคลื่อน</p>';
     let html = '';
     $('cellviews').hidden = !list.length;
     for (const b of $('cellviews').children) b.setAttribute('aria-pressed', b.dataset.view === cellView);
@@ -348,7 +364,7 @@
       const mark = hi - lo > 0.0005 && S.step < 20;
       html = `<div class="key"><span>ต่ำกว่า</span><i></i><span>สูงกว่า</span><span>ค่าเฉลี่ย ${avg.toFixed(3)} V</span></div>
         ${S.step >= 20 ? '<p class="note">รถรุ่นนี้ส่งแรงดันรายเซลล์ละเอียดขั้นละ 20 mV ต่างกันหนึ่งขั้นจึงถือว่าปกติ ส่วนต่างที่แม่นกว่าดูจากค่าสูงสุด/ต่ำสุดด้านบน</p>' : ''}
-        ${cellView !== 'map' ? cellRows(list, avg, scale, hi, lo, mark) : `<div class="grid">${list.map(([i, x]) => `<div class="cell${mark && x === hi ? ' hi' : mark && x === lo ? ' lo' : ''}" style="${tint(x - avg, scale)}"><span>${i + 1}${mark && x === hi ? '<em>สูงสุด</em>' : mark && x === lo ? '<em>ต่ำสุด</em>' : ''}</span><b>${x.toFixed(S.step >= 20 ? 2 : 3)}</b></div>`).join('')}</div>`}`;
+        ${cellView !== 'map' ? cellRows(list, avg, scale, hi, lo, mark) : `<div class="grid">${list.map(([i, x]) => `<div class="cell${mark && isTop(i, x, hi) ? ' hi' : mark && isLow(i, x, lo) ? ' lo' : ''}" style="${tint(x - avg, scale)}"><span>${i + 1}${mark && isTop(i, x, hi) ? '<em>สูงสุด</em>' : mark && isLow(i, x, lo) ? '<em>ต่ำสุด</em>' : ''}</span><b>${x.toFixed(S.step >= 20 ? 2 : 3)}</b></div>`).join('')}</div>`}`;
     } else if (mods.length) {
       html = `<div class="grid mods">${mods.map(([i, m]) => `<div class="cell"><span>โมดูล ${i + 1}${m.tmax !== undefined ? `<em>${m.tmax.toFixed(0)} °C</em>` : ''}</span><b>${m.min ? m.min.toFixed(3) : '–'} – ${m.max ? m.max.toFixed(3) : '–'}</b></div>`).join('')}</div>`;
     }
