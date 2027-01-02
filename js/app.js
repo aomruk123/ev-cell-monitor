@@ -15,9 +15,10 @@
   const HISTORY = ['soc', 'kw', 'volt', 'amp', 'tmax', 'tavg', 'tmin', 'cmax', 'cmin', 'delta', 'speed', 'v12'];
 
   let car = PROFILES.find(p => p.id === store.get('car', 'geely-ex2')) || PROFILES[0];
-  let elm = null, transport = null, demo = false, state = 'off', session = 0, conn = 0, busy = false, wake = null;
+  let elm = null, transport = null, demo = false, state = 'off', session = 0, conn = 0, busy = false, reading = false, wake = null;
   let S = blank(), history = [], logLines = [], scanRows = [], scanStop = false;
 
+  let tuneMsg = '', tuneBlocked = false, tuneStop = false;
   function blank() { return { v: {}, cells: [], mods: [], temps: [], step: 1, reads: {}, bad: {}, direct: {} }; }
 
   /* ---------- การเชื่อมต่อ ---------- */
@@ -48,6 +49,7 @@
     }
   }
   async function begin(id) {
+    tuneMsg = ''; tuneBlocked = false;
     await elm.init();
     if (id !== conn) return;
     state = 'on';
@@ -149,6 +151,7 @@
           while (busy && id === session) await sleep(150);
           if (id !== session || state !== 'on') return;
           asked++;
+          reading = true;
           try {
             const d = r.long ? (await elm.readLong(car.ecus[r.ecu], r.did)).data : await elm.readDid(car.ecus[r.ecu], r.did);
             if (id !== session) return;
@@ -161,7 +164,7 @@
             if (id !== session) return;
             rec.ok = false; rec.fails++; rec.error = e.message; rec.code = e.code;
             if (e.code === 'ADAPTER') { S.fatal = e.message; break; }
-          }
+          } finally { reading = false; }
           derive();
           sample();
           queueRender();
@@ -182,8 +185,8 @@
     notice(S.fatal
       ? `<b>หัวอ่านนี้ใช้กับ ${esc(car.name)} ไม่ได้</b><br>${esc(S.fatal)} หัวอ่าน ELM327 ราคาถูกบางตัวตัดคำสั่งส่วนนี้ออก ต้องเปลี่ยนเป็นหัวอ่านที่รองรับครบ`
       : recs.every(x => x.code === 'BUS')
-        ? '<b>หัวอ่านต่อเข้าระบบของรถไม่ได้</b><br>บลูทูธและไฟเลี้ยงปกติ แต่หัวอ่านคุยกับรถไม่ได้ เปิดรถให้อยู่ที่ READY แล้วกดตรวจ แอพจะหาว่ารถคันนี้คุยทางไหน<br><button data-act="diag">ตรวจการต่อกับรถ</button>'
-      : car.auto ? `<b>รถไม่ตอบรหัสที่แอพรู้จัก</b><br>ให้แอพไล่หารหัสของ ${esc(car.name)} คันนี้ ทำตอนจอดนิ่งและเปิดรถไว้ที่ READY<br><button data-act="auto">หารหัสอัตโนมัติ</button>`
+        ? '<b>หัวอ่านต่อเข้าระบบของรถไม่ได้</b><br>บลูทูธและไฟเลี้ยงปกติ แต่หัวอ่านคุยกับรถไม่ได้ ถอดหัวอ่านออก 10 วินาทีแล้วเสียบใหม่ เปิดรถให้อยู่ที่ READY แล้วเชื่อมต่ออีกครั้ง ถ้ายังไม่ได้ให้กดตรวจ แอพจะหาว่ารถคันนี้คุยทางไหน<br><button data-act="diag">ตรวจการต่อกับรถ</button>'
+      : car.auto ? `<b>รถไม่ตอบรหัสที่แอพรู้จัก</b><br>ถอดหัวอ่านออก 10 วินาทีแล้วเสียบใหม่ก่อน ถ้ายังไม่ได้ ให้แอพไล่หารหัสของ ${esc(car.name)} คันนี้ ทำตอนจอดนิ่งและเปิดรถไว้ที่ READY<br><button data-act="auto">หารหัสอัตโนมัติ</button>`
       : `<b>รถยังไม่ตอบคำขอ</b><br>เปิดรถให้อยู่ในสถานะพร้อมขับ (READY) แล้วรอสักครู่ ถ้ายังเงียบ ชุดคำสั่งอาจไม่ตรงกับ ${esc(car.name)} คันนี้<br><button data-go="tools">ไปหารุ่นที่ตรงกับรถ</button>`);
   }
   let lastSample = 0;
@@ -349,8 +352,14 @@
     if (list.length && v.cellCount && list.length < v.cellCount) {
       const miss = [];
       for (let i = 0; i < v.cellCount; i++) if (S.cells[i] === undefined) { const m = miss[miss.length - 1]; if (m && m[1] === i) m[1] = i + 1; else miss.push([i + 1, i + 1]); }
-      $('cellhead').innerHTML += `<p>${ICON.warn.replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px"')} ได้มา ${list.length} จาก ${v.cellCount} เซลล์ ยังขาดเซลล์ที่ ${miss.map(m => (m[0] === m[1] ? m[0] : `${m[0]}–${m[1]}`)).join(', ')} ${elm && elm.longGaveUp ? 'ลองครบทุกวิธีแล้ว หัวอ่านตัวนี้ส่งข้อมูลชุดยาวได้ไม่ครบ' : 'เพราะหัวอ่านส่งข้อมูลมาไม่ครบ แอพกำลังลองวิธีอื่น'}</p>`;
+      $('cellhead').innerHTML += `<p>${ICON.warn.replace('<svg', '<svg width="18" height="18" style="vertical-align:-3px"')} ได้มา ${list.length} จาก ${v.cellCount} เซลล์ ยังขาดเซลล์ที่ ${miss.map(m => (m[0] === m[1] ? m[0] : `${m[0]}–${m[1]}`)).join(', ')} เพราะหัวอ่านส่งข้อมูลชุดยาวมาไม่ครบ</p>`;
     }
+    const short = list.length > 0 && v.cellCount > list.length;
+    $('tunebox').hidden = !(short || busy === 'tune' || tuneMsg);
+    $('tune').hidden = tuneBlocked || !(short || busy === 'tune');
+    $('tune').disabled = state !== 'on' || (busy && busy !== 'tune');
+    $('tune').textContent = busy === 'tune' ? 'หยุดลอง' : 'ลองอ่านเซลล์ให้ครบ';
+    $('tunestate').textContent = tuneMsg || 'ใช้เวลาราวครึ่งนาที ค่าอื่นจะหยุดอัปเดตระหว่างลอง ทำตอนจอดนิ่ง';
     // เซลล์สูงสุดที่รถแจ้งต้องตรงกับช่องเดียวกันในรายการ ถ้าไม่ตรงแปลว่าลำดับอาจเพี้ยน
     const top = v.cmaxNo && S.cells[v.cmaxNo - 1];
     if (car.id === 'geely-ex2' && top && v.cmax && Math.abs(top - v.cmax) > 0.03) $('cellhead').innerHTML += '<p class="note">เซลล์สูงสุดที่รถแจ้งไม่ตรงกับรายการด้านล่าง หมายเลขเซลล์อาจคลาดเคลื่อน</p>';
@@ -561,6 +570,36 @@
     busy = false;
     $('scanstate').textContent = why || `${n > b ? 'สแกนครบแล้ว' : 'หยุดแล้ว'} พบ ${scanRows.length} รหัส`;
     render(); renderScan();
+  };
+  $('tune').onclick = async () => {
+    if (busy === 'tune') { tuneStop = true; return; }
+    const r = car.reads.find(x => x.long && x.cells);
+    if (state !== 'on' || busy || tuneBlocked || !r) return;
+    if ((S.v.speed || 0) > 1 && !demo) { tuneMsg = 'รถกำลังวิ่งอยู่ จอดให้นิ่งก่อน'; render(); return; }
+    const id = session;
+    busy = 'tune'; tuneStop = false; tuneMsg = 'กำลังเริ่ม…';
+    render();
+    try {
+      // รอให้ค่าที่กำลังอ่านอยู่จบก่อน คำสั่งจะได้ไม่ปนกัน
+      while (reading && id === session) await sleep(50);
+      if (id === session) {
+        const { result } = await elm.tuneLong(car.ecus[r.ecu], r.did, car.probe[1], () => tuneStop || id !== session, (n, all) => { tuneMsg = `กำลังลองวิธีที่ ${n} จาก ${all}`; render(); });
+        if (id === session) {
+          tuneBlocked = result === 'reset' || result === 'dead';
+          tuneMsg = {
+            full: 'ได้ข้อมูลครบแล้ว รายการเซลล์จะขึ้นครบในไม่กี่วินาที',
+            partial: 'ลองครบทุกวิธีแล้ว หัวอ่านตัวนี้ส่งข้อมูลชุดยาวได้ไม่ครบ ต้องใช้หัวอ่านรุ่นอื่นถ้าต้องการครบทุกเซลล์',
+            silent: 'รถไม่ตอบค่าหลัก จึงยังไม่ลอง เปิดรถไว้ที่ READY แล้วลองใหม่',
+            stopped: 'หยุดลองแล้ว',
+            reset: 'หัวอ่านหยุดตอบค่าหลักระหว่างลอง แอพรีเซ็ตให้แล้วและค่าหลักกลับมา จะไม่ลองต่อในรอบนี้',
+            dead: 'หัวอ่านหยุดตอบระหว่างลองและรีเซ็ตแล้วยังไม่หาย ถอดหัวอ่านออก 10 วินาที เสียบใหม่ แล้วเชื่อมต่ออีกครั้ง',
+          }[result];
+        }
+      }
+    } catch (e) { if (id === session) tuneMsg = 'หยุดกลางทาง: ' + e.message; }
+    busy = false;
+    for (const x of Object.values(S.reads)) x.fails = 0;
+    render();
   };
   let autoStop = false;
   async function runAuto() {

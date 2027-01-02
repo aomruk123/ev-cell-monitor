@@ -160,20 +160,19 @@ for (const p of PROFILES) {
     constructor(kind) { super(); Object.assign(this, { delay: 0, kind, fc: '300000', on: {}, q: [] }); }
     reply(c) {
       if (c.startsWith('ATFCSD')) { this.fc = c.slice(6); return 'OK'; }
-      if (c === 'ATPB8101' && this.kind !== 'user') return '?';
-      if (c === 'ATSPB') { assert.strictEqual(this.kind, 'user'); this.user = true; return 'OK'; }
-      if (/^ATSP[0-9]/.test(c)) this.user = false;
+      if (c === 'ATZ' && this.kind === 'jam') this.jam = false;
+      if (c === 'ATSTFF' && /^jam/.test(this.kind)) this.jam = true; // ค้างจนรีเซ็ต หรือจนถอดปลั๊ก
       if (c === 'AT SH 7E2') { this.solo = true; return 'OK'; }
       if (/^ATSH/.test(c)) this.solo = false;
       if (/^AT(AL|NL|H[01]|STFF|ST64)$/.test(c)) { this.on[c.slice(0, 3)] = c; return 'OK'; }
       if (c.startsWith('AT')) return super.reply(c);
-      const fcOk = this.solo && (this.kind === 'block' || (this.kind === 'user' && this.user));
+      const fcOk = this.solo && this.kind === 'block';
+      if (this.jam) return 'CAN ERROR';
       if (c === '0100') return 'NO DATA';
       if (c === '22F186') return fcOk ? '7EA0462F18601AAAAAA' : '7EF0462F18601AAAAAA\r7EA0462F18601AAAAAA';
       if (c === '3004000000000000') return fcOk ? this.q.splice(0, 4).join('\r') || 'NO DATA' : 'NO DATA';
       this.rx = '7EA';
-      const p = this.p; if (this.user) this.p = '6';
-      let l = super.reply(c).split('\r'); this.p = p;
+      let l = super.reply(c).split('\r');
       const free = { plain: true, long: this.on.ATA === 'ATAL', nohead: this.on.ATH === 'ATH0', wait: this.on.ATS === 'ATSTFF', gap10: this.fc === '30000A' }[this.kind];
       if (l.length > 5 && !free) { this.q = l.slice(5); l = l.slice(0, 5); }
       if (this.on.ATH === 'ATH0') l = l.length < 2 ? [l[0].slice(5)] : [l[0].slice(4, 7), ...l.map((x, i) => (i % 16).toString(16) + ':' + x.slice(i ? 5 : 7))];
@@ -181,11 +180,18 @@ for (const p of PROFILES) {
     }
   }
   const tryKind = async kind => {
-    const t2 = new Cut(kind), e = new Elm(t2, x => sent.push(x)), b = P('geely-ex2').ecus.bms;
+    const mine = [], t2 = new Cut(kind), e = new Elm(t2, x => { sent.push(x); mine.push(x); }), b = P('geely-ex2').ecus.bms;
     await t2.open(x => e.onData(x), () => {}); await e.init();
-    const got = await e.readLong(b, '4BEC');
-    const cs = read('geely-ex2', '4BEC').cells(got.data).filter(v => v > 1);
-    if (kind === 'none') { assert.ok(!got.complete && cs.length === 15); await e.readLong(b, '4BEC'); assert.ok(e.longGaveUp); } else {
+    const cellsOf = g => read('geely-ex2', '4BEC').cells(g.data).filter(v => v > 1);
+    // อ่านปกติต้องไม่ลองวิธีอื่นเอง
+    const n0 = mine.length, first = await e.readLong(b, '4BEC');
+    assert.strictEqual(cellsOf(first).length, kind === 'plain' ? 104 : 15);
+    assert.ok(!mine.slice(n0).some(c => /^(วิธี|ATAL|ATCAF0|ATH0|ATAT0)/.test(c)), kind);
+    const { result } = await e.tuneLong(b, '4BEC', '4B35');
+    assert.strictEqual(result, { none: 'partial', jam: 'reset', 'jam-hard': 'dead' }[kind] || 'full', kind);
+    if (kind === 'jam-hard') return;
+    const got = await e.readLong(b, '4BEC'), cs = cellsOf(got);
+    if (result !== 'full') { assert.ok(!got.complete && cs.length === 15); assert.ok(result !== 'reset' || e.longMode === null); } else {
       assert.strictEqual(e.longMode.name, kind); assert.ok(got.complete); assert.strictEqual(cs.length, 104);
       assert.strictEqual(cs.indexOf(Math.min(...cs)), 46, 'ลำดับเซลล์ต้องไม่เลื่อน');
       assert.ok((await e.readLong(b, '4BED')).complete);
@@ -193,8 +199,9 @@ for (const p of PROFILES) {
     // อ่านค่าปกติต้องใช้ได้หลังเปลี่ยนวิธีไปมา
     assert.strictEqual((await e.readDid(b, '4B35')).length, 2, kind);
   };
-  await Promise.all(['plain', 'long', 'nohead', 'wait', 'gap10', 'block', 'user', 'none'].map(tryKind));
+  await Promise.all(['plain', 'long', 'nohead', 'wait', 'gap10', 'block', 'none', 'jam', 'jam-hard'].map(tryKind));
 
+  assert.ok(!sent.some(c => /^AT(PB|SPB|PP|D$)/.test(c)), 'ห้ามเปลี่ยนโปรโตคอลหรือค่าถาวรของหัวอ่าน');
   assert.ok(sent.every(c => /^(AT|0100$|22[0-9A-F]{4}$|3004000000000000$|วิธี )/.test(c)), 'มีคำสั่งที่ไม่ใช่การอ่าน');
   console.log('ผ่านทั้งหมด');
 })().catch(e => { console.error(e); process.exit(1); });

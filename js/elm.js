@@ -206,18 +206,17 @@
 
   /* วิธีขอข้อความยาว เรียงตามโอกาสได้ผลและความเร็ว
      หัวอ่านใน log จริง (ELM327 v1.5 ราคาถูก) ไม่สนใจ ATSH และ ATFCSD และส่งต่อแค่ 4 เฟรมหลังเฟรมแรก
-     must = ถ้าหัวอ่านไม่รู้จักคำสั่งนี้ห้ามลองต่อ เพราะจะส่งด้วยความเร็วผิด */
+     ห้ามเพิ่มวิธีที่เปลี่ยนโปรโตคอลหรือความเร็วบัส (ATPB, ATSPB) หัวอ่านราคาถูกตอบ OK ทั้งที่ไม่ได้ทำตาม
+     จึงเช็กไม่ได้ว่าจะส่งผิดความเร็วหรือไม่ */
   const LONG_MODES = [
     { name: 'plain' },
-    { name: 'long', pre: ['ATAL', 'ATFCSM0'] },
-    { name: 'nohead', pre: ['ATAL', 'ATFCSM0', 'ATH0'], post: ['ATH1'] },
-    { name: 'wait', pre: ['ATAL', 'ATFCSM0', 'ATAT0', 'ATSTFF'], post: ['ATAT1', 'ATST64'] },
-    { name: 'nohead-wait', pre: ['ATAL', 'ATFCSM0', 'ATH0', 'ATAT0', 'ATSTFF'], post: ['ATH1', 'ATAT1', 'ATST64'] },
+    { name: 'long', pre: ['ATAL', 'ATFCSM0'], post: ['ATNL'] },
+    { name: 'nohead', pre: ['ATAL', 'ATFCSM0', 'ATH0'], post: ['ATH1', 'ATNL'] },
+    { name: 'wait', pre: ['ATAL', 'ATFCSM0', 'ATAT0', 'ATSTFF'], post: ['ATAT1', 'ATST64', 'ATNL'] },
+    { name: 'nohead-wait', pre: ['ATAL', 'ATFCSM0', 'ATH0', 'ATAT0', 'ATSTFF'], post: ['ATH1', 'ATAT1', 'ATST64', 'ATNL'] },
     { name: 'gap10', fc: '30000A' },
     { name: 'gap50', fc: '300032', pre: ['ATAT0'], post: ['ATAT1'] },
     { name: 'block', fc: '300400', block: true },
-    { name: 'user', must: ['ATPB8101', 'ATSPB'], fc: '300400', block: true, reset: true },
-    { name: 'fresh', pre: ['ATD', 'ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAL', 'ATSP6', '0100'], post: ['ATH1', 'ATAT1', 'ATST64'], reset: true },
   ];
 
   class Elm {
@@ -233,9 +232,7 @@
       this.wake = false;
       this.proto = null;
       this.longMode = null;
-      this.tunes = 0;
     }
-    get longGaveUp() { return this.tunes >= 2; }
     onData(text) {
       this.buf += text;
       if (this.waiter && this.buf.includes('>')) {
@@ -341,36 +338,52 @@
       this.flowControl = fc;
       this.ecuKey = key;
     }
-    /* อ่านข้อความยาว หัวอ่านบางตัวส่งต่อแค่ไม่กี่เฟรม จึงลองหลายวิธีแล้วจำวิธีที่ได้มากที่สุด
+    /* อ่านข้อความยาวด้วยวิธีธรรมดา หรือวิธีที่ tuneLong หาไว้
        คืน { data, complete } โดย data อาจมีช่องว่าง (undefined) ตรงเฟรมที่หาย */
     async readLong(ecu, did) {
       if (!/^[0-9A-F]{4}$/.test(did)) throw new ObdError('BAD_DID', 'รหัสต้องเป็นเลขฐานสิบหก 4 หลัก');
-      // ขาดไบต์ท้ายไบต์เดียวถือว่าพอ (เป็นช่องว่างท้ายข้อความ)
-      const enough = a => a.len > 0 && a.got >= a.len - 1;
-      let best = null;
-      if (this.longMode) best = await this._long(ecu, did, this.longMode);
-      if ((!best || !enough(best)) && this.tunes < 2) {
-        this.tunes++;
-        let silent = 0;
-        for (const mode of LONG_MODES) {
-          const a = await this._long(ecu, did, mode);
-          if (!a) continue;
-          this.log('วิธี ' + mode.name, `${did} ได้ ${a.got} จาก ${a.len} ไบต์`);
-          if (!best || a.got > best.got) { best = a; if (a.got) this.longMode = mode; }
-          if (enough(a)) break;
-          if (!best.len && ++silent >= 3) break; // รถไม่ตอบรหัสนี้เลย
+      const a = await this._long(ecu, did, this.longMode || LONG_MODES[0]);
+      if (a.got <= 3) throw new ObdError('NO_DATA', 'รถไม่ตอบรหัสนี้');
+      return { data: Array.from(a.bytes).slice(3), complete: a.complete };
+    }
+    /* ลองทุกวิธีเพื่อให้ได้ข้อความยาวครบ ทำเฉพาะเมื่อผู้ใช้สั่ง
+       หลังแต่ละวิธีอ่านรหัส probe ที่เคยอ่านได้ ถ้าหายให้รีเซ็ตหัวอ่านแล้วหยุด
+       คืน { result: 'full' | 'partial' | 'silent' | 'stopped' | 'reset' | 'dead' } */
+    async tuneLong(ecu, did, probe, stop = () => false, say = () => {}) {
+      if (!/^[0-9A-F]{4}$/.test(did)) throw new ObdError('BAD_DID', 'รหัสต้องเป็นเลขฐานสิบหก 4 หลัก');
+      // รถไม่ตอบเป็นบางครั้งอยู่แล้ว จึงถือว่าหายเมื่อเงียบ 3 ครั้งติดกัน
+      const alive = async () => {
+        for (let i = 0; i < 3; i++) {
+          try { await this.readDid(ecu, probe); return true; } catch (e) { if (!(e instanceof ObdError)) throw e; }
         }
+        return false;
+      };
+      if (!(await alive())) return { result: 'silent' };
+      let best = 0;
+      for (let i = 0; i < LONG_MODES.length; i++) {
+        if (stop()) return { result: 'stopped' };
+        const mode = LONG_MODES[i];
+        say(i + 1, LONG_MODES.length);
+        const a = await this._long(ecu, did, mode);
+        this.log('วิธี ' + mode.name, `${did} ได้ ${a.got} จาก ${a.len} ไบต์`);
+        if (!(await alive())) {
+          this.log('วิธี ' + mode.name, 'ค่าหลักหายไป รีเซ็ตหัวอ่าน');
+          this.longMode = null;
+          await this.init();
+          return { result: (await alive()) ? 'reset' : 'dead' };
+        }
+        if (a.got > best) { best = a.got; this.longMode = mode; }
+        // ขาดไบต์ท้ายไบต์เดียวถือว่าพอ (เป็นช่องว่างท้ายข้อความ)
+        if (a.len > 0 && a.got >= a.len - 1) return { result: 'full' };
       }
-      if (!best || best.got <= 3) throw new ObdError('NO_DATA', 'รถไม่ตอบรหัสนี้');
-      return { data: Array.from(best.bytes).slice(3), complete: best.complete };
+      return { result: 'partial' };
     }
     async _long(ecu, did, mode) {
       const a = new Assembler(ecu.rx, parseInt(did.slice(0, 2), 16), parseInt(did.slice(2), 16));
       const ask = async (c, t = 6000) => { try { return await this.cmd(c, t); } catch (e) { if (e.code !== 'TIMEOUT') throw e; return ''; } };
       await this.setEcu(ecu);
       try {
-        for (const c of mode.must || []) if (!/OK/.test(await ask(c))) return null;
-        for (const c of mode.pre || []) await ask(c, c === '0100' ? 15000 : 6000);
+        for (const c of mode.pre || []) await ask(c);
         if (mode.block) await this._isolate(ecu);
         if (mode.fc) await ask('ATFCSD' + mode.fc);
         a.feed(await ask('22' + did));
@@ -378,13 +391,12 @@
           await ask('ATCAF0');
           // ขออีกครั้งละ 4 เฟรมจนครบ
           for (let i = 0; i < 80 && !a.ended; i++) if (!a.feed(await ask('3004000000000000', 3000))) break;
-          await ask('ATCAF1');
         }
       } finally {
+        if (mode.block) await ask('ATCAF1');
         for (const c of mode.post || []) await ask(c);
         if (mode.fc) await ask('ATFCSD300000');
-        if (mode.pre || mode.block || mode.reset) this.ecuKey = null;
-        if (mode.reset) this.proto = null;
+        if (mode.pre || mode.block) this.ecuKey = null;
       }
       return a;
     }
